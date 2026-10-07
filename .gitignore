@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+.env
+.DS_Store
+# smoke-run outputs; real benchmark results are committed deliberately
+bench/results/*smoke*
+docs/figures/*smoke*

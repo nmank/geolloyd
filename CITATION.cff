@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "geolloyd: a k-means engine with pluggable distance and mean"
+type: software
+authors:
+  - family-names: Mankovich
+    given-names: Nathan
+    orcid: "https://orcid.org/0000-0002-5273-6349" 
+repository-code: "https://github.com/nmank/geolloyd"
+license: MIT
+# version and date-released are set at release time (RELEASE_PLAN_GENERAL.md §9).

@@ -1,0 +1,45 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / py${{ matrix.python }} / ${{ matrix.extras }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.12", "3.13"]
+        extras: ["test", "ot,test"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install -e ".[${{ matrix.extras }}]"
+      - name: Core tests must not see POT
+        if: matrix.extras == 'test'
+        run: python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('ot') is not None)"
+      - name: Test
+        run: python -m pytest -q
+
+  min-deps:
+    name: lower bounds / py3.11
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the declared lower bounds
+        # Keep in sync with pyproject.toml and the geolloyd-min conda env.
+        run: |
+          python -m pip install "numpy==1.24.*" "scipy==1.10.*" "scikit-learn==1.6.0" "POT==0.9.4" pytest
+          python -m pip install --no-deps -e .
+      - name: Test
+        run: python -m pytest -q
