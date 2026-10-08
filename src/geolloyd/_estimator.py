@@ -15,10 +15,13 @@ import numpy as np
 from sklearn.base import BaseEstimator, ClusterMixin, TransformerMixin
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from . import _tasks
+from . import _assign, _tasks
 from ._init import INIT_STRINGS, initial_centers
 from ._parallel import Executor, assign_chunksize, resolve_n_jobs
 from ._warnings import Captured, ConvergenceWarning, reemit
+
+BOUNDS = (None, "sqrt-metric")
+
 
 class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
     """k-means (Lloyd's algorithm) with a user-supplied distance and mean.
@@ -80,6 +83,22 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         regularised objective, not the transport cost the distance reports). The check
         is also skipped when ``mean_subsample`` is set, since subsampled updates are
         noisy by design.
+    reuse : bool
+        Skip work whose result is already known; results are unchanged. A cluster whose
+        members did not change since its center was computed keeps that center instead of
+        calling ``mean`` again (not with ``mean_subsample``), and the assignment
+        re-evaluates ``distance`` only against centers that changed since the last pass,
+        starting from the columns k-means++ computed. Assumes ``distance`` and ``mean`` are
+        deterministic and ``mean`` depends only on the members; a mean that iterates from
+        ``init`` (the Karcher mean) is then reproduced to its own tolerance. Costs one
+        n x n_clusters float array. False re-evaluates everything, as the research code did.
+    bounds : {None, "sqrt-metric"}
+        ``"sqrt-metric"`` declares that ``sqrt(distance)`` is a metric (true for the
+        squared Euclidean, affine-invariant, log-Euclidean and chordal presets; false for
+        Sinkhorn) and prunes the assignment with Elkan's triangle-inequality bounds, which
+        skips (point, center) pairs that cannot win. Labels are unchanged; it pays off when
+        each evaluation is expensive. ``fit`` spot-checks the metric property on a few rows
+        and raises ``ValueError`` if it fails.
     random_state : int, numpy.random.Generator or None
     verbose : bool
 
@@ -114,6 +133,8 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         validate=None,
         center_shift=None,
         inertia_rtol=1e-6,
+        reuse=True,
+        bounds=None,
         random_state=None,
         verbose=False,
     ):
@@ -135,6 +156,8 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         self.validate = validate
         self.center_shift = center_shift
         self.inertia_rtol = inertia_rtol
+        self.reuse = reuse
+        self.bounds = bounds
         self.random_state = random_state
         self.verbose = verbose
 
@@ -172,6 +195,10 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
                 continue
             if not isinstance(value, numbers.Real) or value < 0:
                 raise ValueError(f"{name} must be a float >= 0, got {value!r}")
+        if not isinstance(self.reuse, (bool, np.bool_)):
+            raise ValueError(f"reuse must be a bool, got {self.reuse!r}")
+        if self.bounds not in BOUNDS:
+            raise ValueError(f"bounds must be one of {BOUNDS}, got {self.bounds!r}")
         if isinstance(self.init, str) and self.init not in INIT_STRINGS:
             raise ValueError(f"init must be one of {INIT_STRINGS}, an array or a callable; got {self.init!r}")
         resolve_n_jobs(self.n_jobs)
@@ -222,14 +249,21 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
 
         start = time.perf_counter()
         best = None
-        n_solves = n_unconverged = 0
+        n_solves = n_unconverged = n_check = 0
         with self._executor() as executor:
+            if self.bounds is not None:
+                with Captured() as cap:
+                    n_check = _assign.check_sqrt_metric(self.distance, X, seed)
+                reemit(cap.others)
             for run_seed in seeds:
                 run = self._fit_once(X, run_seed, executor)
                 n_solves += run["n_distance_solves_"] + run["n_mean_solves_"]
                 n_unconverged += run["n_unconverged_"]
                 if best is None or run["inertia_"] < best["inertia_"]:
                     best = run
+        best["n_distance_solves_"] += n_check
+        best["n_solves_"] += n_check
+        n_solves += n_check
         inertia_rose = best.pop("_inertia_rose")
         for name, value in best.items():
             setattr(self, name, value)
@@ -270,23 +304,25 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         chunksize = assign_chunksize(n_samples, batches[0].stop - batches[0].start,
                                      executor.n_workers)
         counts = {"dist": 0, "dist_unconv": 0, "mean": 0, "mean_unconv": 0}
-
-        def assign(centers, rows=None):
-            if rows is None:
-                tasks = [(X[s], centers) for s in batches]
-            else:
-                tasks = [(X[rows], centers)]
-            results, n_warn = executor.map(_tasks.assign_task, tasks, chunksize=chunksize)
-            counts["dist_unconv"] += n_warn
-            counts["dist"] += sum(r[2] for r in results)
-            return np.concatenate([r[0] for r in results]), np.concatenate([r[1] for r in results])
+        args = (X, self.batch_size, executor, chunksize, counts)
+        if self.bounds == "sqrt-metric":
+            assign = _assign.Elkan(*args, k)
+        elif self.reuse:
+            assign = _assign.Cached(*args, k)
+        else:
+            assign = _assign.BruteForce(*args)
+        # Skip the update of a cluster whose members are those its center was computed
+        # from. With a subsample, the same members still give a different center.
+        skip_refits = self.reuse and self.mean_subsample is None
 
         init_start = time.perf_counter()
-        centers, n_init_solves, n_init_warn = initial_centers(
+        centers, n_init_solves, n_init_warn, init_columns = initial_centers(
             self.init, X, k, seed, executor, batches
         )
         counts["dist"] += n_init_solves
         counts["dist_unconv"] += n_init_warn
+        if self.reuse:
+            assign.seed(init_columns, centers)
         init_time = time.perf_counter() - init_start
 
         center_scores = []
@@ -301,28 +337,42 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         attempts = np.zeros(k, dtype=np.int64)
         retired = set()
         seeded_rows = set()
+        # fitted[i] is row i's label in the assignment the centers were last updated from;
+        # from_mean[j] says center j is mean() of exactly those members (not an initial
+        # center, a reseed, or an empty cluster's frozen center).
+        fitted = None
+        from_mean = np.zeros(k, dtype=bool)
         it = 0
 
         while streak < self.center_patience and it < self.max_iter:
             labels, costs = assign(centers)
             inertia_history.append(float(costs.sum()))
 
+            keep = np.zeros(k, dtype=bool)
+            if skip_refits and fitted is not None:
+                diff = labels != fitted
+                changed = np.zeros(k, dtype=bool)
+                changed[labels[diff]] = True
+                changed[fitted[diff]] = True
+                keep = from_mean & ~changed
             # Each task gets only its own cluster's rows, in their original order (what
             # the subsample indexes into), plus that cluster's previous center, which an
             # empty cluster keeps.
+            todo = np.flatnonzero(~keep)
             tasks = [
                 (X[labels == j], centers[j], j, it, seed, self.mean_subsample)
-                for j in range(k)
+                for j in todo
             ]
             results, n_warn = executor.map(_tasks.mean_task, tasks, chunksize=1)
             counts["mean_unconv"] += n_warn
-            empty = []
-            for j, (_, size) in enumerate(results):
-                if size == 0:
-                    empty.append(j)
-                else:
-                    counts["mean"] += 1
-            centers = np.asarray([r[0] for r in results])
+            sizes = np.bincount(labels, minlength=k)
+            empty = [int(j) for j in np.flatnonzero(sizes == 0)]
+            centers = centers.copy()
+            for j, (center, size) in zip(todo, results):
+                centers[j] = center
+                counts["mean"] += int(size > 0)
+            fitted = labels
+            from_mean = sizes > 0
 
             # Restart each empty cluster at the mean of a badly fitted sample, and reset
             # the patience streak so the restarted center gets to settle. The restart is
@@ -340,7 +390,7 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
                 # other solve, so the pick cannot depend on the backend.
                 shortlist = min(n_samples, 10 * len(to_reseed))
                 candidates = np.argsort(costs)[::-1][:shortlist]
-                _, fresh_costs = assign(centers, rows=candidates)
+                _, fresh_costs = assign.score(centers, rows=candidates)
                 picks = _pick_reseed_rows(fresh_costs, candidates, seeded_rows,
                                           len(to_reseed), self.reseed_min_separation, X)
                 # it + max_iter keeps the task's generator seed distinct from the update
@@ -355,6 +405,7 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
                 seed_results, _ = executor.map(_tasks.mean_task, seed_tasks, chunksize=1)
                 for j, idx, (center, _) in zip(to_reseed, picks, seed_results):
                     centers[j] = center
+                    from_mean[j] = False
                     seeded_rows.add(idx)
                     attempts[j] += 1
                 n_reseeds += len(picks)

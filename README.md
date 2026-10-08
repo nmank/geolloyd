@@ -199,7 +199,8 @@ Points are symmetric positive definite matrices of shape `(n, d, d)`.
 - **`spd_affine_invariant(max_iter=50, tol=1e-8)`** uses the squared affine-invariant
   distance `Σ log² eig(C^{-1/2} X C^{-1/2})`. Its mean is the Karcher mean, computed by a
   fixed-point iteration warm-started from the previous center (Pennec, Fillard & Ayache
-  2006). This is the same geometry as pyRiemann's `Kmeans(metric="riemann")`.
+  2006). This is the same geometry as pyRiemann's `Kmeans(metric="riemann")`. The preset
+  sets `bounds="sqrt-metric"`, since the root of the loss is the geodesic distance.
 - **`spd_log_euclidean()`** uses the squared log-Euclidean distance `‖log X − log C‖²_F`
   and the closed-form mean `exp(mean(log X))` (Arsigny et al. 2007).
 
@@ -209,6 +210,8 @@ columns, shape `(n, d, p)`, with the same p for all points.
 - **Distance:** the squared chordal distance `p − ‖XᵀC‖²_F`.
 - **Mean:** the flag mean, the first p left singular vectors of all member bases placed
   side by side (Draper et al. 2014).
+- The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
+  metric.
 
 ## Parameters and diagnostics
 
@@ -220,6 +223,8 @@ columns, shape `(n, d, p)`, with the same p for all points.
 | `reseed_empty`, `reseed_max_attempts`, `reseed_min_separation` | Restart an empty cluster at the mean of a badly fitted, distinct point. After `reseed_max_attempts` restarts, a cluster that empties again is retired. |
 | `mean_subsample` | Compute each update from at most this many randomly chosen members. Reproducible under `random_state`. |
 | `n_jobs`, `backend`, `batch_size` | Workers; `"processes"`, `"threads"` or `"serial"`; points per assignment task. Labels and centers don't depend on these. |
+| `reuse` | Skip solves whose result is already known (default `True`). A cluster whose members didn't change keeps its center without calling `mean`, and each assignment pass re-evaluates `distance` only against centers that changed, starting from the columns k-means++ computed. Results are the same; only the solve counts drop. Assumes deterministic callables and a `mean` that depends only on the members (an iterative mean warm-started from `init`, like the Karcher mean, is reproduced to its own tolerance). |
+| `bounds` | `"sqrt-metric"` declares that `sqrt(distance)` is a metric and prunes the assignment with Elkan's triangle-inequality bounds. Labels are the same; fewer `distance` evaluations, at some bookkeeping cost, so it pays off only when each evaluation is expensive. `fit` spot-checks the metric property and raises if it fails (it fails for Sinkhorn). |
 | `validate` | A check run on `X` by `fit`, `predict` and `transform`. |
 | `inertia_rtol` | Tolerance of the inertia-rise diagnostic. `None` turns it off. |
 | `random_state` | An int, a `numpy.random.Generator`, or `None`. |
@@ -229,7 +234,8 @@ A fitted model carries:
 - `n_iter_` and `converged_` (`False` when `max_iter` stopped the fit);
 - `inertia_history_` and `center_shift_history_`;
 - `n_reseeds_`, `n_retired_clusters_`, `cluster_sizes_` and `empty_clusters_`;
-- `n_solves_`, `n_distance_solves_`, `n_mean_solves_` and `n_unconverged_`;
+- `n_solves_`, `n_distance_solves_`, `n_mean_solves_` and `n_unconverged_` (the solves
+  actually made, so `reuse` and `bounds` lower them);
 - `fit_time_seconds_` and `init_time_seconds_`.
 
 `predict` returns nearest-center labels, and `transform` returns the full loss matrix.

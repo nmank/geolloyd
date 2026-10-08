@@ -177,7 +177,7 @@ def test_empty_cluster_center_is_frozen_without_reseeding(blobs):
     init = _far_init(X)
     with pytest.warns(UserWarning, match="hold no samples"):
         model = GeoLloyd(3, **geometries.euclidean(), init=init, max_iter=3,
-                         reseed_empty=False, random_state=0).fit(X)
+                         reseed_empty=False, reuse=False, random_state=0).fit(X)
     assert model.n_reseeds_ == 0
     assert np.array_equal(model.cluster_centers_[2], init[2])
     # An empty cluster short-circuits before mean(), so it is not a solve.

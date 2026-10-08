@@ -53,5 +53,10 @@ class ValidateOrthonormal:
 
 
 def subspace_chordal():
-    """Grassmannian points of fixed dimension p: squared chordal distance + flag mean."""
-    return {"distance": ChordalDistance(), "mean": FlagMean(), "validate": ValidateOrthonormal()}
+    """Grassmannian points of fixed dimension p: squared chordal distance + flag mean.
+
+    The square root of the loss, ``‖XXᵀ − CCᵀ‖_F / √2``, is a metric, so the preset turns
+    on ``bounds="sqrt-metric"``.
+    """
+    return {"distance": ChordalDistance(), "mean": FlagMean(), "validate": ValidateOrthonormal(),
+            "bounds": "sqrt-metric"}

@@ -137,9 +137,13 @@ class ValidateSPD:
 
 
 def spd_affine_invariant(max_iter=50, tol=1e-8):
-    """Affine-invariant (AIRM) geometry, the same as pyRiemann ``Kmeans(metric="riemann")``."""
+    """Affine-invariant (AIRM) geometry, the same as pyRiemann ``Kmeans(metric="riemann")``.
+
+    The square root of the loss is the geodesic distance, a metric, so the preset turns
+    on ``bounds="sqrt-metric"``: each AIRM evaluation is costly enough that pruning pays.
+    """
     return {"distance": AIRMDistance(), "mean": KarcherMean(max_iter, tol),
-            "validate": ValidateSPD()}
+            "validate": ValidateSPD(), "bounds": "sqrt-metric"}
 
 
 def spd_log_euclidean():
