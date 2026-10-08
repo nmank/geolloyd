@@ -33,13 +33,17 @@ def test_default_research_cost_is_a_grid_cost(fixture):
     assert np.array_equal(grid_cost_matrix((20,), metric="euclidean"), fixture["C"])
 
 
+@pytest.mark.parametrize("reuse", [False, True])
 @pytest.mark.parametrize("case", ["a", "b", "c"])
-def test_reproduces_research_fit(fixture, case):
+def test_reproduces_research_fit(fixture, case, reuse):
     """(a) full updates, (b) mean_subsample=10, (c) a forced reseed.
 
-    Floating-point results can differ in their last bits across platforms and library
-    versions, so they use a tight tolerance; labels and every count must still match
-    exactly.
+    Sinkhorn solver round-off can differ in the last bits across platforms even when the
+    library versions match, so float outputs use a tight tolerance; labels and counts must
+    still match exactly.
+
+    With ``reuse=True`` the fit is the same, but solves whose result is already known are
+    skipped, so the solve counts can only be lower.
     """
     f = fixture
     n_stoch = int(f[f"{case}_n_samples_stochastic"])
@@ -53,6 +57,7 @@ def test_reproduces_research_fit(fixture, case):
         batch_size=int(f["setting_batch_size"]),
         n_jobs=int(f["setting_max_workers"]),
         random_state=int(f["setting_random_seed"]),
+        reuse=reuse,
     ).fit(f["X"])
     assert model.center_tol == float(f["setting_center_threshold"])
     assert np.array_equal(model.labels_, f[f"{case}_labels"])
@@ -63,10 +68,17 @@ def test_reproduces_research_fit(fixture, case):
     assert model.converged_ == bool(f[f"{case}_converged"])
     assert model.n_reseeds_ == int(f[f"{case}_n_reseeds"])
     assert model.n_retired_clusters_ == int(f[f"{case}_n_retired_clusters"])
-    assert model.n_distance_solves_ == int(f[f"{case}_n_sinkhorn_solves"])
-    assert model.n_mean_solves_ == int(f[f"{case}_n_barycenter_solves"])
-    assert model.n_unconverged_ == (int(f[f"{case}_n_sinkhorn_unconverged"])
-                                    + int(f[f"{case}_n_barycenter_unconverged"]))
+    if reuse:
+        # A subsampled update moves every center on every pass, so (b) saves nothing.
+        assert model.n_distance_solves_ <= int(f[f"{case}_n_sinkhorn_solves"])
+        if case != "b":
+            assert model.n_distance_solves_ < int(f[f"{case}_n_sinkhorn_solves"])
+        assert model.n_mean_solves_ <= int(f[f"{case}_n_barycenter_solves"])
+    else:
+        assert model.n_distance_solves_ == int(f[f"{case}_n_sinkhorn_solves"])
+        assert model.n_mean_solves_ == int(f[f"{case}_n_barycenter_solves"])
+        assert model.n_unconverged_ == (int(f[f"{case}_n_sinkhorn_unconverged"])
+                                        + int(f[f"{case}_n_barycenter_unconverged"]))
     if case == "c":
         assert model.n_reseeds_ > 0
 
@@ -121,14 +133,15 @@ def test_tolerates_iteration_cap():
 
     3 assignment passes (max_iter=2 plus the closing relabel) over 30 rows against 3
     centers is 270 Sinkhorn solves, all capped. Assignments this rough can empty a
-    cluster, so reseeding is off: its shortlist re-scoring would add solves.
+    cluster, so reseeding is off: its shortlist re-scoring would add solves. ``reuse`` is
+    off so that every pass is a full one.
     """
     x, _ = _toy_histograms(n_per=10)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=".*hold no samples", category=UserWarning)
         with pytest.warns(ConvergenceWarning, match="solves did not converge during fit"):
             model = _model(num_iter=2, max_iter=2, init=x[[0, 10, 20]],
-                           reseed_empty=False).fit(x)
+                           reseed_empty=False, reuse=False).fit(x)
     assert model.labels_.shape == (30,)
     assert model.n_iter_ == 2 and model.converged_ is False, "cap exit is not convergence"
     assert model.n_distance_solves_ == 30 * 3 * (model.n_iter_ + 1)
