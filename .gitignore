@@ -11,3 +11,5 @@ dist/
 # smoke-run outputs; real benchmark results are committed deliberately
 bench/results/*smoke*
 docs/figures/*smoke*
+# planning documents
+docs/planning/

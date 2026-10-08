@@ -28,6 +28,7 @@ classifiers = [
 ot = ["POT>=0.9.4"]
 test = ["pytest"]
 bench = ["matplotlib", "pandas", "pyriemann", "jax[cpu]", "ott-jax"]
+examples = ["matplotlib", "pandas", "nbconvert", "ipykernel"]
 
 [project.urls]
 Repository = "https://github.com/nmank/geolloyd"

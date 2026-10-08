@@ -1,12 +1,315 @@
 # geolloyd
 
-A scikit-learn-compatible Lloyd (k-means) engine for expensive, user-supplied distances and
-means: Wasserstein barycenters, Karcher means, flag means, or anything else with a distance
-and a mean. It parallelises assignment and per-cluster updates, and can subsample members
-for the update.
+**k-means for any geometry that has a distance and a mean.**
 
-**Status:** work in progress, not yet released. The API may change.
+`geolloyd` provides `GeoLloyd`, a scikit-learn-compatible implementation of Lloyd's
+k-means algorithm where you supply the geometry: a `distance` that scores points against
+centers, and a `mean` that computes a cluster's center. It is built for geometries where
+those are expensive: Wasserstein barycenters of histograms, Karcher means of covariance
+matrices, flag means of subspaces, or your own. To that end:
+- the assignment step runs in batches across worker processes or threads;
+- the per-cluster updates run in parallel;
+- each update can optionally use a random subsample of the cluster's members.
+
+Empty clusters are restarted (or retired), convergence is measured in the geometry's own
+terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
+histograms under entropic optimal transport, SPD matrices and linear subspaces.
+
+## Install
 
 ```bash
-pip install -e ".[ot]"   # the [ot] extra adds the Sinkhorn geometry (POT)
+pip install geolloyd              # core: numpy, scipy, scikit-learn
+pip install "geolloyd[ot]"        # + POT, for the Sinkhorn/Wasserstein geometry
+pip install "geolloyd[examples]"  # + what the example notebook needs
 ```
+
+Python 3.11 or newer.
+
+## Quickstart
+
+```python
+import numpy as np
+from sklearn.datasets import make_blobs
+from geolloyd import GeoLloyd, geometries
+from geolloyd.geometries.cost import grid_cost_matrix
+
+# Euclidean: classic k-means
+X, _ = make_blobs(n_samples=300, centers=3, random_state=0)
+model = GeoLloyd(3, **geometries.euclidean(), random_state=0).fit(X)
+print(model.labels_[:10], model.inertia_)
+
+# Histograms on a 6x7 grid (rows: nonnegative, unit mass), under entropic optimal transport
+rng = np.random.default_rng(0)
+alphas = 0.1 + 20 * rng.random((3, 42)) ** 3
+H = np.vstack([rng.dirichlet(a, size=40) for a in alphas])  # three clusters of 40
+C = grid_cost_matrix((6, 7))  # ground cost between the 42 bins
+model = GeoLloyd(3, **geometries.sinkhorn(cost=C, reg=0.1), random_state=0).fit(H)
+print(model.cluster_centers_.shape, model.n_iter_, model.converged_)
+```
+
+To run the assignment and update steps in parallel, set `n_jobs`. With the default
+`backend="processes"`, workers are started with `spawn`, which re-imports your script in
+every worker. So in a script, put the code under a main guard; otherwise each worker re-runs
+it:
+
+```python
+if __name__ == "__main__":
+    model = GeoLloyd(3, **geometries.sinkhorn(cost=C, reg=0.1), n_jobs=4).fit(H)
+```
+
+The notebook [`examples/getting_started.ipynb`](examples/getting_started.ipynb) walks
+through every geometry and shows, with small sweeps, what each parameter does.
+
+## Writing your own geometry
+
+`GeoLloyd(n_clusters, distance, mean, ...)` takes two callables:
+
+```python
+distance(X_batch, centers) -> ndarray of shape (len(X_batch), len(centers))
+mean(X_members, weights=None, init=None) -> one center
+```
+
+- **`distance` is one-to-many.** It receives a batch of points and all centers at once,
+  so a solver that handles several targets in one call can use that.
+- **`distance` returns the loss that `mean` minimises**, not necessarily a metric. For the
+  arithmetic mean that is the *squared* Euclidean distance. Returning a plain distance with
+  an arithmetic mean is the most common mistake (see the next section).
+- **`mean` receives a cluster's members**, plus optional `weights` and `init`, the
+  cluster's previous center (useful for warm-starting iterative means).
+- **Points can be arrays of any shape**: `X` has shape `(n, ...)` and centers share its
+  trailing shape.
+
+A scalar loss `d(x, c)` becomes a valid `distance` with `geolloyd.pairwise`. For example,
+k-medians:
+
+```python
+import numpy as np
+from geolloyd import GeoLloyd, pairwise
+
+def manhattan(x, c):
+    return np.abs(x - c).sum()
+
+def median(X, weights=None, init=None):
+    return np.median(X, axis=0)
+
+model = GeoLloyd(3, pairwise(manhattan), median, random_state=0).fit(X)
+```
+
+**Parallel backends:**
+- **`backend="processes"`** (the default when `n_jobs > 1`) sends the callables to worker
+  processes. They must therefore be picklable and importable: module-level functions or
+  classes, not lambdas, closures, or functions defined in a notebook. `GeoLloyd` checks
+  this before fitting and says what to change.
+- **`backend="threads"`** needs no pickling. It runs in parallel only while your callables
+  release the GIL (numpy-heavy code usually does; Python loops do not).
+- **`n_jobs=None`** (the default) runs everything serially in the calling process.
+
+**Overriding a preset value:** a geometry preset is a plain dict of keyword arguments. To
+override one of its values, merge dicts, for example
+`GeoLloyd(3, **{**geometries.sinkhorn(cost=C), "center_tol": 1e-4})`. Passing the same
+keyword twice is a `TypeError`.
+
+## Consistent pairs
+
+Lloyd's algorithm alternates two steps:
+1. assign each point to the center with the lowest loss;
+2. replace each center by the `mean` of its members.
+
+The total loss (inertia) can only decrease when `mean` minimises the summed `distance`
+loss over the cluster. A distance and a mean that satisfy this form a **consistent pair**.
+The built-in geometries are documented with their pairs:
+
+| Preset | `distance` (loss) | `mean` | Consistency |
+|---|---|---|---|
+| `euclidean()` | squared Euclidean | arithmetic mean | exact |
+| `sinkhorn(cost, reg)` | entropic OT cost (`ot.sinkhorn2`) | entropic barycenter (`ot.barycenter`) | approximate (see below) |
+| `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
+| `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
+| `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
+
+`GeoLloyd` records the inertia of every assignment pass in `inertia_history_`. It warns
+once per fit if inertia rises by more than a relative `inertia_rtol` (default `1e-6`),
+which usually means an inconsistent pair. For the Sinkhorn pair a rise is expected:
+- the barycenter minimises the *regularised* objective, while the distance reports the
+  transport cost;
+- the entropic cost of a histogram with itself is positive.
+
+So the Sinkhorn preset sets `inertia_rtol=None`, which turns the check off. The check is
+also skipped when `mean_subsample` is set, because subsampled updates are noisy by
+design.
+
+## Built-in geometries
+
+All presets live in `geolloyd.geometries` and return a dict to unpack into `GeoLloyd`.
+Each includes a `validate` callable that rejects inputs the geometry cannot handle. They
+use numpy and scipy only, except `sinkhorn`, which needs POT.
+
+### Euclidean: `euclidean()`
+The squared Euclidean distance on the flattened points, with the arithmetic mean. From
+the same initial centers this reproduces scikit-learn's `KMeans` (checked in the test
+suite).
+
+### Histograms under entropic optimal transport: `sinkhorn(cost, reg=0.1, ...)`
+Points are histograms: rows of `X` that are nonnegative with positive total mass. The
+method is:
+
+- **Assignment.** Each histogram goes to the center with the lowest entropic transport
+  cost, computed with `ot.sinkhorn2` (Cuturi 2013) against all centers at once.
+- **Update.** Each center becomes the entropic Wasserstein barycenter of its members,
+  computed with `ot.barycenter` (Cuturi & Doucet 2014; Benamou et al. 2015).
+- **Stopping.** Center movement is measured with *exact* OT, `ot.emd2`, between each old
+  and new center (both renormalised to unit mass). Exact OT is zero when a center doesn't
+  move, which the entropic cost is not. The fit stops after `center_patience` consecutive
+  iterations in which the largest movement is below `center_tol`. The preset's default
+  `center_tol=9e-5` was derived for a max-normalised Euclidean cost on a 6 × 7 grid. There,
+  an exact-OT movement below 9e-5 implies a Euclidean movement below 1e-3. For another
+  cost, `1e-3 · c_min / √2` (with `c_min` the smallest off-diagonal cost) is the analogous
+  value; see `geolloyd.geometries.sinkhorn.CENTER_TOL`.
+- **`reg`** is the entropic regularisation. Larger values make solves cheaper and better
+  conditioned but blur the barycenters; smaller values need more solver iterations.
+- **`method`, `num_iter`, `stop_thr`** are passed to POT. The default
+  `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
+  its last iterate and is counted in `n_unconverged_`, with one aggregated
+  `ConvergenceWarning` per fit.
+
+#### Choosing a cost matrix
+
+The ground cost `cost[i, j]` is the price of moving mass from bin i to bin j, and it is
+**required**: there is no safe default. It has to describe the actual layout of the bins.
+
+A 2-D histogram flattened into a vector is the common trap. On a 6 × 7 grid flattened to
+42 bins, a 1-D cost on 42 bins treats the last bin of one row as the neighbour of the
+first bin of the next, and the clusters it finds can be meaningless. Build the cost from
+the grid instead:
+
+```python
+from geolloyd.geometries.cost import grid_cost_matrix
+
+C = grid_cost_matrix((6, 7))                        # 2-D grid, squared Euclidean, max-normalised
+C = grid_cost_matrix((40,), metric="euclidean")     # 1-D grid, W1-type cost
+C = grid_cost_matrix((3, 4), spacing=[[0.0, 1.3, 3.6], 2.0])  # bin coordinates or widths per axis
+```
+
+`metric="sqeuclidean"` (the default) is the usual choice for barycenters (a W2-type cost);
+`"euclidean"` gives a W1-type cost. Any nonnegative square matrix can be passed instead.
+The notebook shows the 1-D/2-D difference on the same data.
+
+### SPD matrices: `spd_affine_invariant()`, `spd_log_euclidean()`
+Points are symmetric positive definite matrices of shape `(n, d, d)`.
+- **`spd_affine_invariant(max_iter=50, tol=1e-8)`** uses the squared affine-invariant
+  distance `Σ log² eig(C^{-1/2} X C^{-1/2})`. Its mean is the Karcher mean, computed by a
+  fixed-point iteration warm-started from the previous center (Pennec, Fillard & Ayache
+  2006). This is the same geometry as pyRiemann's `Kmeans(metric="riemann")`.
+- **`spd_log_euclidean()`** uses the squared log-Euclidean distance `‖log X − log C‖²_F`
+  and the closed-form mean `exp(mean(log X))` (Arsigny et al. 2007).
+
+### Subspaces: `subspace_chordal()`
+Points are p-dimensional subspaces of Rᵈ, given as `d × p` matrices with orthonormal
+columns, shape `(n, d, p)`, with the same p for all points.
+- **Distance:** the squared chordal distance `p − ‖XᵀC‖²_F`.
+- **Mean:** the flag mean, the first p left singular vectors of all member bases placed
+  side by side (Draper et al. 2014).
+
+## Parameters and diagnostics
+
+| Parameter | What it controls |
+|---|---|
+| `init`, `n_init` | Starting centers: `"k-means++"` (D² sampling with your `distance`), `"random"` rows, an array, or a callable `init(X, k, rng)`. `n_init` restarts keep the lowest inertia. |
+| `max_iter`, `center_tol`, `center_patience` | Stop after `center_patience` consecutive iterations whose largest center movement is below `center_tol`, or at `max_iter`. |
+| `center_shift` | How center movement is measured: `center_shift(new, old) -> (k,)`. Defaults to `distance(new_j, old_j)` per cluster. |
+| `reseed_empty`, `reseed_max_attempts`, `reseed_min_separation` | Restart an empty cluster at the mean of a badly fitted, distinct point. After `reseed_max_attempts` restarts, a cluster that empties again is retired. |
+| `mean_subsample` | Compute each update from at most this many randomly chosen members. Reproducible under `random_state`. |
+| `n_jobs`, `backend`, `batch_size` | Workers; `"processes"`, `"threads"` or `"serial"`; points per assignment task. Labels and centers don't depend on these. |
+| `validate` | A check run on `X` by `fit`, `predict` and `transform`. |
+| `inertia_rtol` | Tolerance of the inertia-rise diagnostic. `None` turns it off. |
+| `random_state` | An int, a `numpy.random.Generator`, or `None`. |
+
+A fitted model carries:
+- `labels_`, `cluster_centers_` and `inertia_`;
+- `n_iter_` and `converged_` (`False` when `max_iter` stopped the fit);
+- `inertia_history_` and `center_shift_history_`;
+- `n_reseeds_`, `n_retired_clusters_`, `cluster_sizes_` and `empty_clusters_`;
+- `n_solves_`, `n_distance_solves_`, `n_mean_solves_` and `n_unconverged_`;
+- `fit_time_seconds_` and `init_time_seconds_`.
+
+`predict` returns nearest-center labels, and `transform` returns the full loss matrix.
+
+The example notebook has a sweep plot for each parameter group above.
+
+## Related software
+
+The idea of k-means with a pluggable distance and centroid is not new.
+- **[flexclust](https://cran.r-project.org/package=flexclust)** (R; Leisch 2006) takes
+  arbitrary distance and centroid functions in its k-centroids framework. geolloyd's design
+  follows it. Use flexclust if you work in R.
+- **[pyRiemann](https://pyriemann.readthedocs.io)** `Kmeans` clusters SPD/HPD matrices and
+  accepts a user-supplied mean and distance for them. Use it for SPD data within its
+  ecosystem. Its `n_jobs` parallelises restarts rather than the assignment and update
+  steps.
+- **[geomstats](https://geomstats.github.io)** `RiemannianKMeans` works on any geomstats
+  manifold with its Fréchet mean. Use it when your space is a geomstats manifold. Note that
+  its Grassmannian uses the geodesic distance, not the chordal/flag pair here.
+- **[tslearn](https://tslearn.readthedocs.io)** `TimeSeriesKMeans` covers time series with
+  Euclidean, DTW and soft-DTW metrics and their matched barycenters.
+- **[POT](https://pythonot.github.io)** (Flamary et al. 2021) provides the Sinkhorn and
+  barycenter solvers the `sinkhorn` geometry calls. It doesn't cluster collections of
+  histograms itself.
+- **[OTT-JAX](https://github.com/ott-jax/ott)** (Cuturi et al. 2022) offers JAX Sinkhorn
+  solvers and batched fixed-support barycenters, which can run on accelerators. Its
+  `k_means` is Euclidean, but a Wasserstein k-means loop can be built on its barycenter
+  solver if you want GPU or TPU execution.
+- **[flexcluster](https://pypi.org/project/flexcluster/)** (PyPI, unmaintained) also takes
+  a dissimilarity function and a centroid function.
+
+## Limitations
+
+- **Local optima.** Lloyd's algorithm converges to a local optimum that depends on the
+  starting centers. Use `n_init` restarts.
+- **Subsampling is an approximation.** With `mean_subsample`, centers are noisy. Under the
+  Sinkhorn preset's default `center_tol` such fits may never meet the stopping rule and run
+  to `max_iter`. When subsampling, set a looser `center_tol` or a fixed `max_iter`.
+- **Process start-up.** `backend="processes"` spawns its workers at the start of each
+  `fit`, `predict` and `transform`. For small problems this costs more than it saves, so
+  serial or threads may be the better choice.
+- **CPU only.** There is no GPU support.
+- **Entropic blur.** Large `reg` blurs Sinkhorn barycenters and makes the distance
+  positive between identical histograms.
+- **Convergence is measured on center movement,** not on the objective.
+- **Barycenter-based Wasserstein k-means can fail** on some distributions. Zhuang, Chen &
+  Yang (NeurIPS 2022) analyse this and propose distance-based alternatives.
+- **The consistency diagnostic is only a check.** It flags a rise in inertia, and doesn't
+  prove that a user-supplied pair is consistent.
+
+## References
+
+- J.-D. Benamou, G. Carlier, M. Cuturi, L. Nenna, G. Peyré. Iterative Bregman projections
+  for regularized transportation problems. *SIAM J. Sci. Comput.* 37(2), 2015.
+- M. Cuturi. Sinkhorn distances: lightspeed computation of optimal transport. *NeurIPS*
+  2013.
+- M. Cuturi, A. Doucet. Fast computation of Wasserstein barycenters. *ICML* 2014.
+- M. Cuturi et al. Optimal Transport Tools (OTT): a JAX toolbox for all things
+  Wasserstein. arXiv:2201.12324, 2022.
+- V. Arsigny, P. Fillard, X. Pennec, N. Ayache. Geometric means in a novel vector space
+  structure on symmetric positive-definite matrices. *SIAM J. Matrix Anal. Appl.* 29(1),
+  2007.
+- B. Draper, M. Kirby, J. Marks, T. Marrinan, C. Peterson. A flag representation for
+  finite collections of subspaces of mixed dimensions. *Linear Algebra Appl.* 451, 2014.
+- R. Flamary et al. POT: Python Optimal Transport. *JMLR* 22(78), 2021.
+- F. Leisch. A toolbox for K-centroids cluster analysis. *Comput. Stat. Data Anal.* 51(2),
+  2006.
+- X. Pennec, P. Fillard, N. Ayache. A Riemannian framework for tensor computing. *IJCV*
+  66(1), 2006.
+- Y. Zhuang, X. Chen, Y. Yang. Wasserstein K-means for clustering probability
+  distributions. *NeurIPS* 2022.
+
+## Citing
+
+If you use geolloyd, please cite it using [`CITATION.cff`](CITATION.cff) (GitHub's "Cite
+this repository" button).
+
+## Status
+
+Version 0.x, under active development: the API may change between minor versions. The
+package supports work in progress on clustering cloud regimes.
+
+MIT licensed.
