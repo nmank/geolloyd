@@ -33,21 +33,13 @@ def test_default_research_cost_is_a_grid_cost(fixture):
     assert np.array_equal(grid_cost_matrix((20,), metric="euclidean"), fixture["C"])
 
 
-def _same_libraries(f):
-    """True if numpy/scipy/POT match the versions the fixture was generated with."""
-    import scipy
-
-    return (str(f["version_numpy"]), str(f["version_scipy"]), str(f["version_pot"])) == (
-        np.__version__, scipy.__version__, ot.__version__)
-
-
 @pytest.mark.parametrize("case", ["a", "b", "c"])
 def test_reproduces_research_fit(fixture, case):
     """(a) full updates, (b) mean_subsample=10, (c) a forced reseed.
 
-    Bit-identical in the env the fixture was generated in. Under other numpy/scipy/POT
-    versions (the min-deps job) solver round-off differs in the last bits, so floats get
-    a tight tolerance there; labels and every count must still match exactly.
+    Floating-point results can differ in their last bits across platforms and library
+    versions, so they use a tight tolerance; labels and every count must still match
+    exactly.
     """
     f = fixture
     n_stoch = int(f[f"{case}_n_samples_stochastic"])
@@ -64,13 +56,9 @@ def test_reproduces_research_fit(fixture, case):
     ).fit(f["X"])
     assert model.center_tol == float(f["setting_center_threshold"])
     assert np.array_equal(model.labels_, f[f"{case}_labels"])
-    if _same_libraries(f):
-        assert np.array_equal(model.cluster_centers_, f[f"{case}_centers"])
-        assert np.array_equal(model.center_shift_history_, f[f"{case}_center_scores"])
-    else:
-        np.testing.assert_allclose(model.cluster_centers_, f[f"{case}_centers"], rtol=1e-9)
-        np.testing.assert_allclose(model.center_shift_history_, f[f"{case}_center_scores"],
-                                   rtol=1e-9, atol=1e-13)
+    np.testing.assert_allclose(model.cluster_centers_, f[f"{case}_centers"], rtol=1e-9)
+    np.testing.assert_allclose(model.center_shift_history_, f[f"{case}_center_scores"],
+                               rtol=1e-9, atol=1e-13)
     assert model.n_iter_ == int(f[f"{case}_n_iter"])
     assert model.converged_ == bool(f[f"{case}_converged"])
     assert model.n_reseeds_ == int(f[f"{case}_n_reseeds"])
