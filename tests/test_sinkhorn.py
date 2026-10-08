@@ -46,9 +46,9 @@ def _same_libraries(f):
 def test_reproduces_research_fit(fixture, case, reuse):
     """(a) full updates, (b) mean_subsample=10, (c) a forced reseed.
 
-    Bit-identical in the env the fixture was generated in. Under other numpy/scipy/POT
-    versions (the min-deps job) solver round-off differs in the last bits, so floats get
-    a tight tolerance there; labels and every count must still match exactly.
+    Sinkhorn solver round-off can differ in the last bits across platforms even when the
+    library versions match, so float outputs use a tight tolerance; labels and counts must
+    still match exactly.
 
     With ``reuse=True`` the fit is the same, but solves whose result is already known are
     skipped, so the solve counts can only be lower.
@@ -69,13 +69,9 @@ def test_reproduces_research_fit(fixture, case, reuse):
     ).fit(f["X"])
     assert model.center_tol == float(f["setting_center_threshold"])
     assert np.array_equal(model.labels_, f[f"{case}_labels"])
-    if _same_libraries(f):
-        assert np.array_equal(model.cluster_centers_, f[f"{case}_centers"])
-        assert np.array_equal(model.center_shift_history_, f[f"{case}_center_scores"])
-    else:
-        np.testing.assert_allclose(model.cluster_centers_, f[f"{case}_centers"], rtol=1e-9)
-        np.testing.assert_allclose(model.center_shift_history_, f[f"{case}_center_scores"],
-                                   rtol=1e-9, atol=1e-13)
+    np.testing.assert_allclose(model.cluster_centers_, f[f"{case}_centers"], rtol=1e-9)
+    np.testing.assert_allclose(model.center_shift_history_, f[f"{case}_center_scores"],
+                               rtol=1e-9, atol=1e-13)
     assert model.n_iter_ == int(f[f"{case}_n_iter"])
     assert model.converged_ == bool(f[f"{case}_converged"])
     assert model.n_reseeds_ == int(f[f"{case}_n_reseeds"])
