@@ -33,14 +33,6 @@ def test_default_research_cost_is_a_grid_cost(fixture):
     assert np.array_equal(grid_cost_matrix((20,), metric="euclidean"), fixture["C"])
 
 
-def _same_libraries(f):
-    """True if numpy/scipy/POT match the versions the fixture was generated with."""
-    import scipy
-
-    return (str(f["version_numpy"]), str(f["version_scipy"]), str(f["version_pot"])) == (
-        np.__version__, scipy.__version__, ot.__version__)
-
-
 @pytest.mark.parametrize("reuse", [False, True])
 @pytest.mark.parametrize("case", ["a", "b", "c"])
 def test_reproduces_research_fit(fixture, case, reuse):
