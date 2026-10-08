@@ -242,6 +242,50 @@ A fitted model carries:
 
 The example notebook has a sweep plot for each parameter group above.
 
+## Benchmarks
+
+The benchmark harness lives in [`bench/`](bench/) in the repository; it isn't part of the
+installed package. It needs the `[bench]` extra, installed from a clone with
+`pip install -e ".[ot,bench]"`.
+
+**What it compares:**
+- **`run_bench.py`** runs four experiments (select some with `--only`):
+  - `engine_vs_naive`: for every built-in geometry, the engine against
+    [`naive.py`](bench/naive.py), a serial Lloyd loop with the same callables, the same
+    initial centers and the same stopping rule. The comparison is about the engine, not
+    about any geometry's maths.
+  - `knobs`: `n_jobs`, `batch_size` and `mean_subsample` for the expensive means
+    (Sinkhorn and SPD-AIRM), with the ARI of each fit against the full-update fit.
+  - `scaling`: wall-clock against `n_samples`, `n_clusters` and point size.
+  - `external`: reference points on matched geometries only. These are scikit-learn
+    `KMeans` on Euclidean (a correctness check), pyRiemann `Kmeans(metric="riemann")` on
+    SPD-AIRM, and a naive POT loop and an OTT-JAX Lloyd loop on CPU for Sinkhorn. OTT-JAX on
+    GPU is not tested.
+- **`speedups.py`** measures `reuse` and `bounds` against brute force (`reuse=False`), from
+  the same k-means++ start, across several distance/mean pairs and datasets. It records
+  distance and mean solves, wall time, iterations, and whether the labels match brute force
+  exactly.
+- **`data.py`** generates the synthetic data in seconds: Gaussian-bump histograms on 1-D
+  and 2-D grids, Wishart-perturbed SPD clusters, perturbed subspaces and Gaussian blobs.
+
+**Methodology:**
+- BLAS threads are pinned to 1, so all parallelism comes from `n_jobs`, and seeds are fixed.
+- Initialisation is timed separately from the iterations, and the iteration count is
+  recorded.
+- Each run writes CSVs to `bench/results/`, plus a `<tag>_meta.json` with the machine, the
+  thread settings and the library versions.
+- `plot_bench.py` renders `docs/figures/<tag>_*.png` from those CSVs only, as medians with
+  the interquartile range over repeats.
+
+```bash
+python bench/run_bench.py --smoke   # every code path at toy sizes, in under a minute
+python bench/run_bench.py           # the full sweeps (slow)
+python bench/plot_bench.py          # figures from the CSVs
+python bench/speedups.py --smoke    # reuse/bounds at toy sizes; drop --smoke for the full matrix
+```
+
+Results and figures will be added here once the full runs are done.
+
 ## Related software
 
 The idea of k-means with a pluggable distance and centroid is not new.
