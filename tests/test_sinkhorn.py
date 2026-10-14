@@ -330,6 +330,19 @@ def test_batched_accepts_zero_bins():
     np.testing.assert_allclose(out, pot, rtol=0, atol=1e-6)
 
 
+def test_rejects_zero_bins_unless_batched():
+    """The per-row distance would fail mid-fit on a zero bin, so fit refuses it up front."""
+    x = _sparse_histograms()
+    with pytest.raises(ValueError, match=r"rows have a zero bin.*batched=True"):
+        _model(max_iter=2).fit(x)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _model(max_iter=2, batched=True).fit(x).predict(x)
+    floored = _model(max_iter=2).fit(x + 1e-6)
+    with pytest.raises(ValueError, match="zero bin"):
+        floored.predict(x)  # predict validates too
+
+
 def test_batched_counts_each_capped_problem():
     """One ConvergenceWarning per capped problem, the same count as the reference, and
     the same as solving each pair on its own."""

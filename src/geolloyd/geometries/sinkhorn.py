@@ -255,10 +255,16 @@ class EMDShift:
 
 
 class ValidateHistograms:
-    """2-D, finite, nonnegative rows with positive mass, and one bin per cost row."""
+    """2-D, finite, nonnegative rows with positive mass, and one bin per cost row.
 
-    def __init__(self, n_bins):
+    Unless ``allow_zero_bins``, every bin must also be positive: the per-row distance
+    takes the log (or, with ``method="sinkhorn"``, the reciprocal) of every bin, so a
+    zero bin fails mid-fit. The batched distance and the barycenters handle zeros.
+    """
+
+    def __init__(self, n_bins, allow_zero_bins=False):
         self.n_bins = n_bins
+        self.allow_zero_bins = allow_zero_bins
 
     def __call__(self, X):
         X = np.asarray(X)
@@ -284,9 +290,20 @@ class ValidateHistograms:
                 f"{int((mass <= 0).sum())} of {X.shape[0]} rows have non-positive total mass; "
                 "balanced OT needs a positive marginal. Drop those rows first."
             )
+        if not self.allow_zero_bins:
+            zero = (X == 0).any(axis=1)
+            if zero.any():
+                raise ValueError(
+                    f"{int(zero.sum())} of {X.shape[0]} rows have a zero bin, which the "
+                    "per-row Sinkhorn distance cannot take (it uses the log of every bin). "
+                    "Add a small floor and renormalise, e.g. X = (X + 1e-6) / (X + 1e-6)"
+                    ".sum(axis=1, keepdims=True), or use sinkhorn(..., batched=True), "
+                    "which accepts zero bins."
+                )
 
     def __repr__(self):
-        return f"ValidateHistograms(n_bins={self.n_bins})"
+        return (f"ValidateHistograms(n_bins={self.n_bins}, "
+                f"allow_zero_bins={self.allow_zero_bins})")
 
 
 def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
@@ -308,14 +325,19 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         solved together with matrix products, which is orders of magnitude faster and
         returns the same cost to round-off. It is plain, not log-domain, Sinkhorn, so
         ``method`` then applies to the barycenter only, and ``cost.max() / reg`` must
-        not exceed ``BATCHED_MAX_RATIO`` (500). Unlike ``sinkhorn_log`` it accepts
-        histograms with zero bins. Pair it with ``batch_size=None`` (or a few thousand)
+        not exceed ``BATCHED_MAX_RATIO`` (500). Unlike the per-row distance it
+        accepts histograms with zero bins. Pair it with ``batch_size=None`` (or a few thousand)
         and ``backend="serial"`` or ``"threads"``: the default ``batch_size=32`` hides
         most of the gain, and the matrix products are already multithreaded by BLAS,
         so ``"processes"`` oversubscribes the cores. With the distance batched, the
         ``sinkhorn_log`` barycenter dominates the fit; ``method="sinkhorn"`` makes it
         plain Sinkhorn as well, which is much faster. It stays finite up to the same
         ratio limit, but from a ratio of about 100 it can need more than ``num_iter``.
+
+    Rows of ``X`` must be nonnegative with positive mass. With ``batched=False`` every
+    bin must also be positive, because the per-row distance takes the log of every bin;
+    ``validate`` rejects zero bins up front instead of failing mid-fit. Add a small
+    floor and renormalise, or use ``batched=True``.
 
     Returns a dict with ``distance``, ``mean``, ``validate``, ``center_shift`` (exact
     ``emd2``), ``center_tol`` (9e-5; see ``CENTER_TOL``) and ``inertia_rtol=None``. The
@@ -343,7 +365,7 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
     return {
         "distance": (BatchedSinkhornDistance if batched else SinkhornDistance)(*args),
         "mean": SinkhornBarycenter(*args),
-        "validate": ValidateHistograms(cost.shape[0]),
+        "validate": ValidateHistograms(cost.shape[0], allow_zero_bins=bool(batched)),
         "center_shift": EMDShift(cost),
         "center_tol": CENTER_TOL,
         "inertia_rtol": None,

@@ -150,8 +150,11 @@ the same initial centers this reproduces scikit-learn's `KMeans` (checked in the
 suite).
 
 ### Histograms under entropic optimal transport: `sinkhorn(cost, reg=0.1, ...)`
-Points are histograms: rows of `X` that are nonnegative with positive total mass. The
-method is:
+Points are histograms: rows of `X` that are nonnegative with positive total mass. With
+the default per-row distance every bin must also be **positive**: the solver takes the log
+of every bin, so `fit` rejects rows with a zero bin. Add a small floor and renormalise,
+`X = (X + 1e-6) / (X + 1e-6).sum(axis=1, keepdims=True)`, or use `batched=True` (below),
+which accepts zero bins. The method is:
 
 - **Assignment.** Each histogram goes to the center with the lowest entropic transport
   cost, computed with `ot.sinkhorn2` (Cuturi 2013) against all centers at once.
@@ -178,7 +181,7 @@ method is:
   hundred times faster. It is plain, not log-domain, Sinkhorn:
   - `method` then applies to the barycenter only;
   - `cost.max() / reg` must not exceed 500 (`sinkhorn` raises otherwise);
-  - histograms with zero bins are accepted, which `sinkhorn_log` rejects.
+  - histograms with zero bins are accepted, which the per-row distance rejects.
 
   Pass `batch_size=None` (or a few thousand) and `backend="serial"` or `"threads"`. The
   default `batch_size=32` hides most of the gain, and BLAS already uses every core, so
