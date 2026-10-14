@@ -183,13 +183,14 @@ which accepts zero bins. The method is:
   - `cost.max() / reg` must not exceed 500 (`sinkhorn` raises otherwise);
   - histograms with zero bins are accepted, which the per-row distance rejects.
 
-  Pass `batch_size=None` (or a few thousand) and `backend="serial"` or `"threads"`. The
-  default `batch_size=32` hides most of the gain, and BLAS already uses every core, so
-  `"processes"` would oversubscribe them:
+  Pass a `batch_size` of a few hundred to a few thousand, and `backend="serial"` or
+  `"threads"`. The default `batch_size=32` hides most of the gain, and `batch_size=None`
+  is slower too, because its working arrays no longer fit in cache. BLAS already uses
+  every core, so `"processes"` would oversubscribe them:
 
   ```python
   GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True, method="sinkhorn"),
-           batch_size=None, backend="threads")
+           batch_size=1024, backend="serial")
   ```
 
   Once the distance is batched, the `sinkhorn_log` barycenter takes almost all of the fit
@@ -197,6 +198,12 @@ which accepts zero bins. The method is:
   barycenter as plain Sinkhorn too, which is a few hundred times faster. On the 6 × 7
   grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9 in
   exact OT. That is far below `center_tol`.
+
+  On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads, the default path
+  (8 processes, `batch_size=32`) took 2,271 s. `batched=True, method="sinkhorn"` with
+  `batch_size=2048` took 13.5 s, with the same labels and 22 iterations. Batching only the
+  distance gave just 1.8×, because the log-domain barycenter then took 1,278 s
+  (`bench/sinkhorn_batched.py`).
 
 #### Choosing a cost matrix
 

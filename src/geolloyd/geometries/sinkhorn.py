@@ -326,9 +326,10 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         returns the same cost to round-off. It is plain, not log-domain, Sinkhorn, so
         ``method`` then applies to the barycenter only, and ``cost.max() / reg`` must
         not exceed ``BATCHED_MAX_RATIO`` (500). Unlike the per-row distance it
-        accepts histograms with zero bins. Pair it with ``batch_size=None`` (or a few thousand)
-        and ``backend="serial"`` or ``"threads"``: the default ``batch_size=32`` hides
-        most of the gain, and the matrix products are already multithreaded by BLAS,
+        accepts histograms with zero bins. Pair it with a ``batch_size`` of a few hundred
+        to a few thousand and ``backend="serial"`` or ``"threads"``: the default
+        ``batch_size=32`` hides most of the gain, ``batch_size=None`` falls out of cache,
+        and the matrix products are already multithreaded by BLAS,
         so ``"processes"`` oversubscribes the cores. With the distance batched, the
         ``sinkhorn_log`` barycenter dominates the fit; ``method="sinkhorn"`` makes it
         plain Sinkhorn as well, which is much faster. It stays finite up to the same
