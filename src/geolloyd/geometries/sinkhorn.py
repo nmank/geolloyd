@@ -312,7 +312,10 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         histograms with zero bins. Pair it with ``batch_size=None`` (or a few thousand)
         and ``backend="serial"`` or ``"threads"``: the default ``batch_size=32`` hides
         most of the gain, and the matrix products are already multithreaded by BLAS,
-        so ``"processes"`` oversubscribes the cores.
+        so ``"processes"`` oversubscribes the cores. With the distance batched, the
+        ``sinkhorn_log`` barycenter dominates the fit; ``method="sinkhorn"`` makes it
+        plain Sinkhorn as well, which is much faster. It stays finite up to the same
+        ratio limit, but from a ratio of about 100 it can need more than ``num_iter``.
 
     Returns a dict with ``distance``, ``mean``, ``validate``, ``center_shift`` (exact
     ``emd2``), ``center_tol`` (9e-5; see ``CENTER_TOL``) and ``inertia_rtol=None``. The

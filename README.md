@@ -171,6 +171,29 @@ method is:
   `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
   its last iterate and is counted in `n_unconverged_`, with one aggregated
   `ConvergenceWarning` per fit.
+- **`batched=True`** solves every (histogram, center) pair of an assignment batch at once.
+  The pairs share one cost matrix, so each Sinkhorn iteration is two matrix products. Each
+  pair still stops on its own, so the costs, the labels and the `n_unconverged_` count
+  match the default path to round-off. On 42-bin histograms a `distance` call is several
+  hundred times faster. It is plain, not log-domain, Sinkhorn:
+  - `method` then applies to the barycenter only;
+  - `cost.max() / reg` must not exceed 500 (`sinkhorn` raises otherwise);
+  - histograms with zero bins are accepted, which `sinkhorn_log` rejects.
+
+  Pass `batch_size=None` (or a few thousand) and `backend="serial"` or `"threads"`. The
+  default `batch_size=32` hides most of the gain, and BLAS already uses every core, so
+  `"processes"` would oversubscribe them:
+
+  ```python
+  GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True, method="sinkhorn"),
+           batch_size=None, backend="threads")
+  ```
+
+  Once the distance is batched, the `sinkhorn_log` barycenter takes almost all of the fit
+  time (about 4 ms per member histogram on 42 bins). `method="sinkhorn"` runs the
+  barycenter as plain Sinkhorn too, which is a few hundred times faster. On the 6 × 7
+  grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9 in
+  exact OT. That is far below `center_tol`.
 
 #### Choosing a cost matrix
 
@@ -265,6 +288,11 @@ installed package. It needs the `[bench]` extra, installed from a clone with
   the same k-means++ start, across several distance/mean pairs and datasets. It records
   distance and mean solves, wall time, iterations, and whether the labels match brute force
   exactly.
+- **`sinkhorn_batched.py`** times the batched Sinkhorn distance against the per-row
+  reference, for single `distance` calls and for full fits from the same initial centers.
+  It reports how far each batched fit is from the reference (labels, centers, iterations,
+  inertia) and splits the fit time into distance, barycenter and center shift. `--data`
+  takes your own `(n, 42)` histograms.
 - **`data.py`** generates the synthetic data in seconds: Gaussian-bump histograms on 1-D
   and 2-D grids, Wishart-perturbed SPD clusters, perturbed subspaces and Gaussian blobs.
 
