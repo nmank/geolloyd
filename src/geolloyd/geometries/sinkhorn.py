@@ -5,6 +5,10 @@ barycenter ``ot.barycenter``, called exactly as the research code calls them. Th
 is only approximately consistent: the barycenter minimises the regularised objective,
 ``sinkhorn2`` returns the transport cost, and ``d(x, x) > 0``. That self-distance bias
 is why the preset measures center movement with exact OT (``ot.emd2``) instead.
+
+``sinkhorn(..., batched=True)`` swaps the per-row ``sinkhorn2`` loop for
+:class:`BatchedSinkhornDistance`, which solves every (row, center) pair together and
+returns the same cost; see its docstring.
 """
 import warnings
 from contextlib import contextmanager
@@ -21,6 +25,13 @@ from .._warnings import ConvergenceWarning
 # On the normalised 6x7 Euclidean grid (c_min = 0.12804) emd2 < 9.05e-5 implies an L2
 # movement below 1e-3. For another cost, 1e-3 * c_min / sqrt(2) is the matching value.
 CENTER_TOL = 9e-5
+
+# Largest cost.max() / reg the batched (plain, not log-domain) distance accepts. Plain
+# Sinkhorn works with K = exp(-C / reg) and scalings of up to about 1 / min(K), so it
+# breaks once exp(-ratio) nears the float64 underflow at exp(-709). On the 6x7 grid it
+# matched the log-domain solver to 1e-13 up to a ratio of 700 and overflowed at 1000;
+# 500 leaves headroom. Past the guard a numerical failure still raises, never corrupts.
+BATCHED_MAX_RATIO = 500.0
 
 
 def _require_ot():
@@ -129,6 +140,72 @@ class SinkhornDistance(_SinkhornBase):
         return out
 
 
+class BatchedSinkhornDistance(_SinkhornBase):
+    """Entropic OT cost of each histogram to every center, all pairs solved together.
+
+    Every problem in a fit shares the cost matrix, hence the Gibbs kernel
+    ``K = exp(-C / reg)``, so all ``len(X) * k`` problems advance together and an
+    iteration is two matrix products against ``K``. The iteration is POT's
+    ``sinkhorn_knopp`` (v then u, the b-marginal error checked every 10 iterations)
+    and the result is the same transport cost ``sinkhorn2`` returns, but each problem
+    stops on its own. That keeps a row's cost independent of which rows share its
+    batch, up to BLAS round-off, which the engine relies on when it reuses columns
+    and scores row subsets.
+
+    It is plain, not log-domain, Sinkhorn: ``method`` is ignored, and the preset
+    refuses a ``cost.max() / reg`` large enough to underflow ``K``. One
+    ConvergenceWarning is emitted per problem still running at ``num_iter``.
+    """
+
+    CHECK_EVERY = 10
+
+    def __init__(self, cost, reg, method, num_iter, stop_thr):
+        super().__init__(cost, reg, method, num_iter, stop_thr)
+        self.K = np.exp(-cost / reg)
+        self.KC = self.K * cost
+
+    def __call__(self, X, centers):
+        X = np.asarray(X, dtype=np.float64)
+        centers = np.asarray(centers, dtype=np.float64)
+        B, n = X.shape
+        k = centers.shape[0]
+        # Problem p = i * k + j pairs row i with center j.
+        a = np.repeat(X, k, axis=0)
+        b = np.tile(centers, (B, 1))
+        u = np.full_like(a, 1.0 / n)
+        v = np.full_like(b, 1.0 / n)
+        # Working copies hold only the problems still running; a problem's scalings
+        # are written back to u, v when it converges, or at the cap.
+        idx = np.arange(B * k)
+        ua, va, aa, ba = u, v, a, b
+        K, KT = self.K, self.K.T
+        try:
+            with np.errstate(divide="raise", over="raise", invalid="raise"):
+                for it in range(self.num_iter):
+                    va = ba / (ua @ K)
+                    # a / (K v), not POT's (K / a) v: a zero bin gives u = 0, not 1/0.
+                    ua = aa / (va @ KT)
+                    if it % self.CHECK_EVERY == 0:
+                        err = np.linalg.norm(va * (ua @ K) - ba, axis=1)
+                        done = err < self.stop_thr
+                        if done.any():
+                            u[idx[done]], v[idx[done]] = ua[done], va[done]
+                            keep = ~done
+                            idx, ua, va, aa, ba = idx[keep], ua[keep], va[keep], aa[keep], ba[keep]
+                            if idx.size == 0:
+                                break
+        except FloatingPointError as exc:
+            raise FloatingPointError(
+                f"batched Sinkhorn hit a numerical error ({exc}) with "
+                f"cost.max() / reg = {self.cost.max() / self.reg:.3g}. Use a larger reg, "
+                "or batched=False for the log-domain solver."
+            ) from None
+        u[idx], v[idx] = ua, va
+        out = ((u @ self.KC) * v).sum(axis=1).reshape(B, k)  # <P, C>, P = diag(u) K diag(v)
+        _emit(int(idx.size), "a Sinkhorn solve")
+        return out
+
+
 class SinkhornBarycenter(_SinkhornBase):
     """Entropic Wasserstein barycenter (``ot.barycenter``). ``init`` is ignored: POT's
     barycenter has no warm start."""
@@ -212,7 +289,8 @@ class ValidateHistograms:
         return f"ValidateHistograms(n_bins={self.n_bins})"
 
 
-def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7):
+def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
+             batched=False):
     """Entropic-OT k-means on histograms: ``GeoLloyd(k, **sinkhorn(cost=C))``.
 
     Parameters
@@ -225,6 +303,16 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7)
         Entropic regularisation.
     method, num_iter, stop_thr
         Passed to POT as ``method``, ``numItermax`` and ``stopThr``.
+    batched : bool
+        Use :class:`BatchedSinkhornDistance`: every (row, center) pair of a batch is
+        solved together with matrix products, which is orders of magnitude faster and
+        returns the same cost to round-off. It is plain, not log-domain, Sinkhorn, so
+        ``method`` then applies to the barycenter only, and ``cost.max() / reg`` must
+        not exceed ``BATCHED_MAX_RATIO`` (500). Unlike ``sinkhorn_log`` it accepts
+        histograms with zero bins. Pair it with ``batch_size=None`` (or a few thousand)
+        and ``backend="serial"`` or ``"threads"``: the default ``batch_size=32`` hides
+        most of the gain, and the matrix products are already multithreaded by BLAS,
+        so ``"processes"`` oversubscribes the cores.
 
     Returns a dict with ``distance``, ``mean``, ``validate``, ``center_shift`` (exact
     ``emd2``), ``center_tol`` (9e-5; see ``CENTER_TOL``) and ``inertia_rtol=None``. The
@@ -240,8 +328,17 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7)
     if (cost < 0).any() or not np.isfinite(cost).all():
         raise ValueError("cost must be finite and nonnegative")
     args = (cost, float(reg), str(method), int(num_iter), float(stop_thr))
+    if batched:
+        ratio = float(cost.max()) / float(reg)
+        if ratio > BATCHED_MAX_RATIO:
+            raise ValueError(
+                f"batched=True needs cost.max() / reg <= {BATCHED_MAX_RATIO:g}, got "
+                f"{ratio:.3g}: plain Sinkhorn loses accuracy and then underflows as "
+                "exp(-cost / reg) shrinks. Use a larger reg, rescale the cost, or "
+                "batched=False for the log-domain solver."
+            )
     return {
-        "distance": SinkhornDistance(*args),
+        "distance": (BatchedSinkhornDistance if batched else SinkhornDistance)(*args),
         "mean": SinkhornBarycenter(*args),
         "validate": ValidateHistograms(cost.shape[0]),
         "center_shift": EMDShift(cost),
