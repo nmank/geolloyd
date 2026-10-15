@@ -8,7 +8,7 @@
 Three measurements, on one cost (the normalised 6x7 grid) and reg:
 1. one ``distance`` call on B rows x k centers, reference vs batched;
 2. a full fit, reference (processes, 8 workers, batch_size=32) vs batched (serial,
-   batch_size 2048 and None, and None with the barycenter also on plain Sinkhorn),
+   batch_size 2048 and None, and 2048 with the barycenter also on plain Sinkhorn),
    from the same initial centers, with the agreement of each batched fit with the
    reference (labels, centers, iterations, inertia, caps);
 3. where the batched fit's time goes: distance, barycenter, center shift, the rest.
@@ -139,7 +139,7 @@ def bench_fit(X, k, reg, max_iter, workers, rng):
     # The last configuration also runs the barycenter as plain Sinkhorn, which is what
     # remains once the distance is batched.
     for batch_size, method in ((2048, "sinkhorn_log"), (None, "sinkhorn_log"),
-                               (None, "sinkhorn")):
+                               (2048, "sinkhorn")):
         model, t, geo = _fit(X, k, reg, init, max_iter, batched=True, method=method,
                              timed=True, backend="serial", batch_size=batch_size)
         parts = {f"t_{key}": geo[key].seconds for key in ("distance", "mean", "center_shift")}
