@@ -200,9 +200,9 @@ which accepts zero bins. The method is:
   exact OT. That is far below `center_tol`.
 
   On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads, the default path
-  (8 processes, `batch_size=32`) took 2,271 s. `batched=True, method="sinkhorn"` with
-  `batch_size=2048` took 13.5 s, with the same labels and 22 iterations. Batching only the
-  distance gave just 1.8×, because the log-domain barycenter then took 1,278 s
+  (8 processes, `batch_size=32`) took 2,080 s. `batched=True, method="sinkhorn"` with
+  `batch_size=2048` took 10.7 s (194×), with the same labels and 22 iterations. Batching
+  only the distance gave just 1.6×, because the log-domain barycenter then took 1,257 s
   (`bench/sinkhorn_batched.py`).
 
 #### Choosing a cost matrix
