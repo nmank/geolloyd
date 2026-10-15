@@ -150,8 +150,11 @@ the same initial centers this reproduces scikit-learn's `KMeans` (checked in the
 suite).
 
 ### Histograms under entropic optimal transport: `sinkhorn(cost, reg=0.1, ...)`
-Points are histograms: rows of `X` that are nonnegative with positive total mass. The
-method is:
+Points are histograms: rows of `X` that are nonnegative with positive total mass. With
+the default per-row distance every bin must also be **positive**: the solver takes the log
+of every bin, so `fit` rejects rows with a zero bin. Add a small floor and renormalise,
+`X = (X + 1e-6) / (X + 1e-6).sum(axis=1, keepdims=True)`, or use `batched=True` (below),
+which accepts zero bins. The method is:
 
 - **Assignment.** Each histogram goes to the center with the lowest entropic transport
   cost, computed with `ot.sinkhorn2` (Cuturi 2013) against all centers at once.
@@ -171,6 +174,36 @@ method is:
   `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
   its last iterate and is counted in `n_unconverged_`, with one aggregated
   `ConvergenceWarning` per fit.
+- **`batched=True`** solves every (histogram, center) pair of an assignment batch at once.
+  The pairs share one cost matrix, so each Sinkhorn iteration is two matrix products. Each
+  pair still stops on its own, so the costs, the labels and the `n_unconverged_` count
+  match the default path to round-off. On 42-bin histograms a `distance` call is several
+  hundred times faster. It is plain, not log-domain, Sinkhorn:
+  - `method` then applies to the barycenter only;
+  - `cost.max() / reg` must not exceed 500 (`sinkhorn` raises otherwise);
+  - histograms with zero bins are accepted, which the per-row distance rejects.
+
+  Pass a `batch_size` of a few hundred to a few thousand, and `backend="serial"` or
+  `"threads"`. The default `batch_size=32` hides most of the gain, and `batch_size=None`
+  is slower too, because its working arrays no longer fit in cache. BLAS already uses
+  every core, so `"processes"` would oversubscribe them:
+
+  ```python
+  GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True, method="sinkhorn"),
+           batch_size=1024, backend="serial")
+  ```
+
+  Once the distance is batched, the `sinkhorn_log` barycenter takes almost all of the fit
+  time (about 4 ms per member histogram on 42 bins). `method="sinkhorn"` runs the
+  barycenter as plain Sinkhorn too, which is a few hundred times faster. On the 6 × 7
+  grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9 in
+  exact OT. That is far below `center_tol`.
+
+  On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads, the default path
+  (8 processes, `batch_size=32`) took 2,080 s. `batched=True, method="sinkhorn"` with
+  `batch_size=2048` took 10.7 s (194×), with the same labels and 22 iterations. Batching
+  only the distance gave just 1.6×, because the log-domain barycenter then took 1,257 s
+  (`bench/sinkhorn_batched.py`).
 
 #### Choosing a cost matrix
 
@@ -265,6 +298,11 @@ installed package. It needs the `[bench]` extra, installed from a clone with
   the same k-means++ start, across several distance/mean pairs and datasets. It records
   distance and mean solves, wall time, iterations, and whether the labels match brute force
   exactly.
+- **`sinkhorn_batched.py`** times the batched Sinkhorn distance against the per-row
+  reference, for single `distance` calls and for full fits from the same initial centers.
+  It reports how far each batched fit is from the reference (labels, centers, iterations,
+  inertia) and splits the fit time into distance, barycenter and center shift. `--data`
+  takes your own `(n, 42)` histograms.
 - **`data.py`** generates the synthetic data in seconds: Gaussian-bump histograms on 1-D
   and 2-D grids, Wishart-perturbed SPD clusters, perturbed subspaces and Gaussian blobs.
 

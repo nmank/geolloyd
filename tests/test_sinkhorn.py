@@ -15,7 +15,13 @@ from sklearn.metrics import adjusted_rand_score  # noqa: E402
 
 from geolloyd import ConvergenceWarning, GeoLloyd, geometries  # noqa: E402
 from geolloyd.geometries.cost import grid_cost_matrix  # noqa: E402
-from geolloyd.geometries.sinkhorn import _count_unconverged, _solver_warnings  # noqa: E402
+from geolloyd.geometries.sinkhorn import (  # noqa: E402
+    BATCHED_MAX_RATIO,
+    BatchedSinkhornDistance,
+    SinkhornDistance,
+    _count_unconverged,
+    _solver_warnings,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "paper1_sinkhorn.npz"
 TOY_COST = grid_cost_matrix((6, 7), metric="euclidean")
@@ -111,12 +117,14 @@ def _dead_spike():
 def _model(k=3, **kw):
     kw = {"max_iter": 10, "n_jobs": 2, "random_state": 0, **kw}
     return GeoLloyd(k, **geometries.sinkhorn(cost=TOY_COST, reg=kw.pop("reg", 0.1),
-                                             num_iter=kw.pop("num_iter", 3000)), **kw)
+                                             num_iter=kw.pop("num_iter", 3000),
+                                             batched=kw.pop("batched", False)), **kw)
 
 
-def test_recovers_toy_clusters():
+@pytest.mark.parametrize("batched", [False, True])
+def test_recovers_toy_clusters(batched):
     x, y = _toy_histograms()
-    model = _model().fit(x)
+    model = _model(batched=batched).fit(x)
     assert adjusted_rand_score(y, model.labels_) == 1.0
     assert model.n_solves_ > 0
 
@@ -128,7 +136,8 @@ def test_reseeds_empty_cluster():
     assert np.unique(model.labels_).size == 3
 
 
-def test_tolerates_iteration_cap():
+@pytest.mark.parametrize("batched", [False, True])
+def test_tolerates_iteration_cap(batched):
     """A 2-iteration Sinkhorn cap is survivable, and is counted per solve.
 
     3 assignment passes (max_iter=2 plus the closing relabel) over 30 rows against 3
@@ -141,7 +150,7 @@ def test_tolerates_iteration_cap():
         warnings.filterwarnings("ignore", message=".*hold no samples", category=UserWarning)
         with pytest.warns(ConvergenceWarning, match="solves did not converge during fit"):
             model = _model(num_iter=2, max_iter=2, init=x[[0, 10, 20]],
-                           reseed_empty=False, reuse=False).fit(x)
+                           reseed_empty=False, reuse=False, batched=batched).fit(x)
     assert model.labels_.shape == (30,)
     assert model.n_iter_ == 2 and model.converged_ is False, "cap exit is not convergence"
     assert model.n_distance_solves_ == 30 * 3 * (model.n_iter_ + 1)
@@ -212,13 +221,15 @@ def test_rejects_zero_mass_rows():
     _model(max_iter=2).fit(zero[:-2])
 
 
-def test_single_cluster_is_supported():
+@pytest.mark.parametrize("batched", [False, True])
+def test_single_cluster_is_supported(batched):
     """POT's sinkhorn_log fails on one target column; the preset pads to two."""
     x, _ = _toy_histograms(n_per=5)
-    geo = geometries.sinkhorn(cost=TOY_COST)
+    geo = geometries.sinkhorn(cost=TOY_COST, batched=batched)
     one = geo["distance"](x, x[:1])
     two = geo["distance"](x, x[:2])
-    assert np.array_equal(one[:, 0], two[:, 0])
+    # The batched products differ in shape, so they may differ in the last bits.
+    np.testing.assert_allclose(one[:, 0], two[:, 0], rtol=1e-12 if batched else 0, atol=0)
     model = GeoLloyd(1, **geo, max_iter=3).fit(x)
     assert (model.labels_ == 0).all()
 
@@ -242,3 +253,165 @@ def test_counts_only_convergence_warnings():
         warnings.warn("Sinkhorn did not converge. Increase numItermax.", UserWarning)
     assert len(caught) == 2
     assert _count_unconverged(caught) == 1
+
+
+# --------------------------------------------------------------------------- batched
+
+def _pair(num_iter=3000, reg=0.1, stop_thr=1e-7):
+    args = (TOY_COST, reg, "sinkhorn_log", num_iter, stop_thr)
+    return SinkhornDistance(*args), BatchedSinkhornDistance(*args)
+
+
+def _centers(x, k=8, seed=1):
+    return x[np.random.default_rng(seed).choice(len(x), k, replace=False)]
+
+
+def _n_warned(fn, *args):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = fn(*args)
+    return out, sum(issubclass(w.category, ConvergenceWarning) for w in caught)
+
+
+def _sparse_histograms():
+    """Toy rows with their lower half of bins set to exactly zero, plus point masses."""
+    x, _ = _toy_histograms(n_per=10)
+    x[x < np.quantile(x, 0.5)] = 0.0
+    spikes = np.eye(42)[[0, 13, 41]]
+    x = np.vstack([x, spikes])
+    return x / x.sum(axis=1, keepdims=True)
+
+
+def test_batched_matches_reference():
+    x, _ = _toy_histograms(n_per=40)
+    ref, bat = _pair()
+    tol = 10 * ref.stop_thr * TOY_COST.max()
+    np.testing.assert_allclose(bat(x, _centers(x)), ref(x, _centers(x)), rtol=0, atol=tol)
+
+
+def test_batched_is_independent_of_batch():
+    """Per-problem stopping: a row's cost does not depend on the rows beside it."""
+    x, _ = _toy_histograms(n_per=20)
+    c = _centers(x)
+    _, bat = _pair()
+    whole = bat(x, c)
+    for size in (1, 7, 32):
+        parts = np.vstack([bat(x[s:s + size], c) for s in range(0, len(x), size)])
+        np.testing.assert_allclose(parts, whole, rtol=1e-12, atol=0)
+    perm = np.random.default_rng(0).permutation(len(x))
+    np.testing.assert_allclose(bat(x[perm], c)[np.argsort(perm)], whole, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(bat(x, c[::-1])[:, ::-1], whole, rtol=1e-12, atol=0)
+
+
+def test_batched_single_row_and_single_center():
+    x, _ = _toy_histograms(n_per=5)
+    ref, bat = _pair()
+    for rows, cents in ((x[:1], x[:4]), (x, x[:1]), (x[:1], x[1:2])):
+        np.testing.assert_allclose(bat(rows, cents), ref(rows, cents), rtol=0, atol=1e-6)
+
+
+def test_batched_accepts_zero_bins():
+    """sinkhorn_log takes log(0), which the reference escalates; plain Sinkhorn gives a
+    zero scaling instead, and the cost matches POT's own log-domain value."""
+    x = _sparse_histograms()
+    c = x[[0, 12, 31, 32]]
+    ref, bat = _pair(num_iter=1000)
+    with pytest.raises(RuntimeWarning, match="divide by zero"):
+        ref(x[:2], c)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        out = bat(x, c)
+    assert np.isfinite(out).all()
+    with warnings.catch_warnings(), np.errstate(divide="ignore"):
+        warnings.simplefilter("ignore")
+        pot = np.array([ot.sinkhorn2(h, c.T, M=TOY_COST, reg=0.1, method="sinkhorn_log",
+                                     numItermax=1000, stopThr=1e-7) for h in x])
+    np.testing.assert_allclose(out, pot, rtol=0, atol=1e-6)
+
+
+def test_rejects_zero_bins_unless_batched():
+    """The per-row distance would fail mid-fit on a zero bin, so fit refuses it up front."""
+    x = _sparse_histograms()
+    with pytest.raises(ValueError, match=r"rows have a zero bin.*batched=True"):
+        _model(max_iter=2).fit(x)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        _model(max_iter=2, batched=True).fit(x).predict(x)
+    floored = _model(max_iter=2).fit(x + 1e-6)
+    with pytest.raises(ValueError, match="zero bin"):
+        floored.predict(x)  # predict validates too
+
+
+def test_batched_counts_each_capped_problem():
+    """One ConvergenceWarning per capped problem, the same count as the reference, and
+    the same as solving each pair on its own."""
+    x, _ = _toy_histograms(n_per=10)
+    c = _centers(x, k=4)
+    ref, bat = _pair(num_iter=15, reg=0.02)
+    _, n_ref = _n_warned(ref, x, c)
+    _, n_bat = _n_warned(bat, x, c)
+    n_alone = sum(_n_warned(bat, x[i:i + 1], c[j:j + 1])[1]
+                  for i in range(len(x)) for j in range(len(c)))
+    assert 0 < n_bat < x.shape[0] * c.shape[0]
+    assert n_bat == n_ref == n_alone
+
+
+def test_batched_keeps_entropic_self_distance():
+    x, _ = _toy_histograms(n_per=5)
+    ref, bat = _pair()
+    self_bat = np.diag(bat(x, x))
+    assert (self_bat > 1e-2).all()
+    np.testing.assert_allclose(self_bat, np.diag(ref(x, x)), rtol=0, atol=1e-6)
+
+
+def test_batched_unequal_masses_match_reference():
+    """Balanced Sinkhorn cannot meet both marginals, so every problem runs to the cap;
+    both paths return the same capped cost and count the same caps."""
+    x, _ = _toy_histograms(n_per=5)
+    ref, bat = _pair(num_iter=200)
+    rows, c = 2.0 * x, x[[0, 5, 10]]
+    out_ref, n_ref = _n_warned(ref, rows, c)
+    out_bat, n_bat = _n_warned(bat, rows, c)
+    assert n_bat == n_ref == rows.shape[0] * c.shape[0]
+    np.testing.assert_allclose(out_bat, out_ref, rtol=1e-6)
+
+
+def test_batched_guard():
+    reg_ok = TOY_COST.max() / BATCHED_MAX_RATIO
+    geometries.sinkhorn(cost=TOY_COST, reg=reg_ok, batched=True)
+    geometries.sinkhorn(cost=TOY_COST, reg=reg_ok / 10)  # the log-domain path has no guard
+    with pytest.raises(ValueError, match="batched=True needs cost.max"):
+        geometries.sinkhorn(cost=TOY_COST, reg=reg_ok / 2, batched=True)
+    # Past the guard a failure raises, with advice, rather than returning garbage.
+    x, _ = _toy_histograms(n_per=5)
+    bat = BatchedSinkhornDistance(TOY_COST, TOY_COST.max() / 1000, "sinkhorn_log", 100, 1e-7)
+    with pytest.raises(FloatingPointError, match="batched=False"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            bat(x, x[:3])
+
+
+def test_batched_runs_in_worker_processes():
+    import pickle
+    _, bat = _pair()
+    clone = pickle.loads(pickle.dumps(bat))
+    x, y = _toy_histograms(n_per=10)
+    np.testing.assert_array_equal(clone(x, x[:3]), bat(x, x[:3]))
+    model = _model(batched=True, backend="processes", n_jobs=2).fit(x)
+    assert adjusted_rand_score(y, model.labels_) == 1.0
+
+
+def test_batched_fit_matches_reference():
+    x, _ = _toy_histograms()
+    kw = {"max_iter": 20, "init": x[[0, 1, 2]], "reuse": False}  # a deliberately poor start
+    ref = _model(**kw).fit(x)
+    bat = _model(**kw, batched=True, batch_size=None, backend="serial").fit(x)
+    assert np.array_equal(bat.labels_, ref.labels_)
+    shifts = [ot.emd2(r / r.sum(), b / b.sum(), TOY_COST)
+              for r, b in zip(ref.cluster_centers_, bat.cluster_centers_)]
+    assert max(shifts) <= 10 * ref.center_tol
+    assert (bat.n_iter_, bat.converged_) == (ref.n_iter_, ref.converged_)
+    assert bat.n_unconverged_ == ref.n_unconverged_
+    assert bat.n_distance_solves_ == ref.n_distance_solves_
+    np.testing.assert_allclose(bat.inertia_, ref.inertia_, rtol=1e-5)
