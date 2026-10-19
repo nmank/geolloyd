@@ -1,10 +1,14 @@
 """Entropic optimal transport between histograms (needs POT: ``pip install geolloyd[ot]``).
 
 The distance is the entropic OT cost ``ot.sinkhorn2`` and the mean the entropic
-barycenter ``ot.barycenter``, called exactly as the research code calls them. The pair
+barycenter ``ot.barycenter``, called with the research code's arguments. The pair
 is only approximately consistent: the barycenter minimises the regularised objective,
 ``sinkhorn2`` returns the transport cost, and ``d(x, x) > 0``. That self-distance bias
 is why the preset measures center movement with exact OT (``ot.emd2``) instead.
+
+The ``sinkhorn_log`` barycenter runs POT's iteration in a vectorised copy,
+:func:`_log_barycenter`, which stops on the same iteration and agrees to round-off;
+POT itself loops over the members in Python on every iteration.
 
 ``sinkhorn(..., batched=True)`` swaps the per-row ``sinkhorn2`` loop for
 :class:`BatchedSinkhornDistance`, which solves every (row, center) pair together and
@@ -31,6 +35,13 @@ CENTER_TOL = 9e-5
 # breaks once exp(-ratio) nears the float64 underflow at exp(-709). On the 6x7 grid it
 # matched the log-domain solver to 1e-13 up to a ratio of 700 and overflowed at 1000;
 # 500 leaves headroom. Past the guard a numerical failure still raises, never corrupts.
+#
+# The same ratio bounds where the sinkhorn_log barycenter runs vectorised. That iteration
+# keeps log-domain potentials and shifts each column by its max before multiplying by K,
+# so the largest term is at least exp(-ratio) relative to the shift whatever the size of
+# the potentials: at a ratio of 500 on the 6x7 grid their column spread reached 500, and
+# the result matched POT to 3e-14 after the same 1461 iterations. Above the guard POT's
+# own loop is used.
 BATCHED_MAX_RATIO = 500.0
 
 
@@ -206,16 +217,70 @@ class BatchedSinkhornDistance(_SinkhornBase):
         return out
 
 
+def _log_barycenter(A, K, weights, num_iter, stop_thr, floor=1e-16):
+    """POT's ``_barycenter_sinkhorn_log`` iteration, vectorised over the histograms.
+
+    ``A`` holds one histogram per column and ``K = exp(-C / reg)``. POT computes, for
+    each column k in a Python loop, ``logsumexp_j(-C_ij / reg + G_jk)``; here every column
+    is shifted by its max m_k and the sum becomes one product with K:
+    ``m_k + log((K @ exp(G - m))_ik)``. The update order, the error (checked when
+    ``ii % 10 == 1``, before G is updated) and the floor added before the log (1e-16, as
+    in POT 0.9.7; 0.9.4 used 1e-15) are POT's, so it stops on the same iteration.
+
+    Returns ``(barycenter, ii, converged)``, with ``ii`` POT's 0-based ``niter``; at the
+    cap the last iterate is returned. Needs ``K`` without underflow (see
+    ``BATCHED_MAX_RATIO``); ``exp(G - m)`` underflowing is harmless.
+    """
+    A = np.asarray(A, dtype=np.float64)
+    n = A.shape[1]
+    if weights is None:
+        w = np.full(n, 1.0 / n)
+    else:
+        w = np.asarray(weights, dtype=np.float64)
+        if w.shape != (n,):
+            raise ValueError(f"weights must have shape ({n},), got {w.shape}")
+    logA = np.log(A + floor)
+    G = np.zeros_like(logA)
+    KT = K.T
+    for ii in range(num_iter):
+        m = G.max(axis=0)
+        F = logA - (m + np.log(K @ np.exp(G - m)))
+        m2 = F.max(axis=0)
+        log_KU = m2 + np.log(KT @ np.exp(F - m2))
+        log_bar = log_KU @ w
+        if ii % 10 == 1:
+            err = np.exp(G + log_KU).std(axis=1).sum()
+            if err < stop_thr:
+                return np.exp(log_bar), ii, True
+        G = log_bar[:, None] - log_KU
+    return np.exp(log_bar), ii, False
+
+
 class SinkhornBarycenter(_SinkhornBase):
     """Entropic Wasserstein barycenter (``ot.barycenter``). ``init`` is ignored: POT's
-    barycenter has no warm start."""
+    barycenter has no warm start.
+
+    With ``method="sinkhorn_log"`` and ``cost.max() / reg <= BATCHED_MAX_RATIO`` (see
+    :attr:`vectorized`) it runs :func:`_log_barycenter`, POT's iteration without the
+    per-histogram Python loop; otherwise it calls POT.
+    """
+
+    @property
+    def vectorized(self):
+        """Whether calls run :func:`_log_barycenter` rather than ``ot.barycenter``."""
+        return (self.method.lower() == "sinkhorn_log"
+                and float(self.cost.max()) / self.reg <= BATCHED_MAX_RATIO)
 
     def __call__(self, X, weights=None, init=None):
-        ot = _require_ot()
         X = np.asarray(X)
         if weights is not None:
             weights = np.asarray(weights, dtype=np.float64)
             weights = weights / weights.sum()
+        if self.vectorized:
+            bary, converged = self._vectorized(X, weights)
+            _emit(int(not converged), "a barycenter solve")
+            return bary
+        ot = _require_ot()
         with _solver_warnings() as caught:
             bary = ot.barycenter(
                 X.T,
@@ -229,6 +294,20 @@ class SinkhornBarycenter(_SinkhornBase):
             ).reshape(X.shape[1])
         _emit(_count_unconverged(caught), "a barycenter solve")
         return bary
+
+    def _vectorized(self, X, weights):
+        # Numerical failures raise here, as with POT under _solver_warnings, but through
+        # errstate: catch_warnings is process-global, so it would race under threads.
+        try:
+            with np.errstate(divide="raise", over="raise", invalid="raise"):
+                bary, _, converged = _log_barycenter(X.T, np.exp(-self.cost / self.reg),
+                                                     weights, self.num_iter, self.stop_thr)
+        except FloatingPointError as exc:
+            raise FloatingPointError(
+                f"the sinkhorn_log barycenter hit a numerical error ({exc}) with "
+                f"cost.max() / reg = {self.cost.max() / self.reg:.3g}. Use a larger reg."
+            ) from None
+        return bary, converged
 
 
 class EMDShift:
@@ -319,7 +398,10 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
     reg : float
         Entropic regularisation.
     method, num_iter, stop_thr
-        Passed to POT as ``method``, ``numItermax`` and ``stopThr``.
+        Passed to POT as ``method``, ``numItermax`` and ``stopThr``. With
+        ``method="sinkhorn_log"`` and ``cost.max() / reg <= BATCHED_MAX_RATIO`` the
+        barycenter runs POT's iteration vectorised instead (same stopping rule, same
+        result to round-off); see :class:`SinkhornBarycenter`.
     batched : bool
         Use :class:`BatchedSinkhornDistance`: every (row, center) pair of a batch is
         solved together with matrix products, which is orders of magnitude faster and
