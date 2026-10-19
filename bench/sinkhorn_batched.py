@@ -4,6 +4,7 @@
     python bench/sinkhorn_batched.py --smoke         # toy sizes
     python bench/sinkhorn_batched.py --data H.npy    # your own (n, 42) histograms
     python bench/sinkhorn_batched.py --threads 8     # BLAS threads (default 8)
+    python bench/sinkhorn_batched.py --torch         # + sinkhorn_torch fits (needs PyTorch)
 
 Three measurements, on one cost (the normalised 6x7 grid) and reg:
 1. one ``distance`` call on B rows x k centers, reference vs batched;
@@ -86,9 +87,13 @@ def bench_distance(X, k, reg, sizes, rng):
     return rows
 
 
-def _fit(X, k, reg, init, max_iter, batched, method="sinkhorn_log", timed=False, **engine):
-    geo = geometries.sinkhorn(cost=grid_cost_matrix(GRID, metric="euclidean"), reg=reg,
-                              batched=batched, method=method)
+def _fit(X, k, reg, init, max_iter, batched, method="sinkhorn_log", timed=False,
+         torch_cfg=None, **engine):
+    cost = grid_cost_matrix(GRID, metric="euclidean")
+    if torch_cfg is None:
+        geo = geometries.sinkhorn(cost=cost, reg=reg, batched=batched, method=method)
+    else:
+        geo = geometries.sinkhorn_torch(cost, reg=reg, **torch_cfg)
     if timed:
         for key in ("distance", "mean", "center_shift"):
             geo[key] = Timed(geo[key])
@@ -127,7 +132,7 @@ def _agreement(ref, model, X, reg):
     return out
 
 
-def bench_fit(X, k, reg, max_iter, workers, rng):
+def bench_fit(X, k, reg, max_iter, workers, rng, torch_rows=False):
     init = X[rng.choice(len(X), k, replace=False)]
     rows = []
     ref, t_ref, _ = _fit(X, k, reg, init, max_iter, batched=False,
@@ -138,13 +143,26 @@ def bench_fit(X, k, reg, max_iter, workers, rng):
     print(f"fit n={len(X)} k={k}: reference {t_ref:9.2f}s  ({ref.n_iter_} iterations)")
     # The last configuration also runs the barycenter as plain Sinkhorn, which is what
     # remains once the distance is batched.
-    for batch_size, method in ((2048, "sinkhorn_log"), (None, "sinkhorn_log"),
-                               (2048, "sinkhorn")):
+    configs = [(2048, "sinkhorn_log", None), (None, "sinkhorn_log", None),
+               (2048, "sinkhorn", None)]
+    if torch_rows:
+        # sinkhorn_torch: the batched distance and the sinkhorn_log barycenter, in torch.
+        import torch
+
+        devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+        configs += [(2048, None, {"device": d, "dtype": dt}) for d in devices
+                    for dt in ("float64", "float32") if (d, dt) != ("cpu", "float32")]
+    for batch_size, method, torch_cfg in configs:
         model, t, geo = _fit(X, k, reg, init, max_iter, batched=True, method=method,
-                             timed=True, backend="serial", batch_size=batch_size)
+                             timed=True, torch_cfg=torch_cfg, backend="serial",
+                             batch_size=batch_size)
         parts = {f"t_{key}": geo[key].seconds for key in ("distance", "mean", "center_shift")}
         parts["t_other"] = t - sum(parts.values())
-        config = f"batched serial batch_size={batch_size} method={method}"
+        if torch_cfg is None:
+            config = f"batched serial batch_size={batch_size} method={method}"
+        else:
+            config = (f"torch {torch_cfg['device']} {torch_cfg['dtype']} serial "
+                      f"batch_size={batch_size}")
         row = {"kind": "fit", "config": config,
                "n": len(X), "k": k, "seconds": t, "speedup": t_ref / t,
                **_agreement(ref, model, X, reg), **parts}
@@ -165,6 +183,8 @@ def main():
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--reg", type=float, default=0.1)
     parser.add_argument("--k", type=int, default=8)
+    parser.add_argument("--torch", action="store_true",
+                        help="add sinkhorn_torch fits (cpu float64; cuda float64 and float32)")
     args = parser.parse_args()
 
     if args.smoke:
@@ -184,7 +204,7 @@ def main():
 
     rng = np.random.default_rng(0)
     rows = bench_distance(X, k, args.reg, sizes, rng)
-    rows += bench_fit(X, k, args.reg, max_iter, args.workers, rng)
+    rows += bench_fit(X, k, args.reg, max_iter, args.workers, rng, torch_rows=args.torch)
 
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{tag}_sinkhorn_batched.csv"

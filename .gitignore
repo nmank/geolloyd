@@ -13,3 +13,4 @@ bench/results/*smoke*
 docs/figures/*smoke*
 # planning documents
 docs/planning/
+bench/results/snapshots/

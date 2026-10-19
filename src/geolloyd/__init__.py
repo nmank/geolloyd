@@ -3,6 +3,7 @@ import numpy as np
 
 from . import geometries
 from ._estimator import GeoLloyd
+from ._torch import torch_geometry
 from ._warnings import ConvergenceWarning
 
 __version__ = "0.1.0.dev0"
@@ -29,4 +30,5 @@ def pairwise(d):
     return _Pairwise(d)
 
 
-__all__ = ["GeoLloyd", "ConvergenceWarning", "geometries", "pairwise", "__version__"]
+__all__ = ["GeoLloyd", "ConvergenceWarning", "geometries", "pairwise", "torch_geometry",
+           "__version__"]

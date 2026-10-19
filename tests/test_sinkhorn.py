@@ -3,6 +3,7 @@
 The fixture (tests/fixtures/paper1_sinkhorn.npz) comes from the research ``Wasserstein``
 class at Nathan's fix commit on ``paper1``; see docs/planning/fixtures/make_fixtures.py.
 """
+import inspect
 import warnings
 from pathlib import Path
 
@@ -18,8 +19,10 @@ from geolloyd.geometries.cost import grid_cost_matrix  # noqa: E402
 from geolloyd.geometries.sinkhorn import (  # noqa: E402
     BATCHED_MAX_RATIO,
     BatchedSinkhornDistance,
+    SinkhornBarycenter,
     SinkhornDistance,
     _count_unconverged,
+    _log_barycenter,
     _solver_warnings,
 )
 
@@ -415,3 +418,104 @@ def test_batched_fit_matches_reference():
     assert bat.n_unconverged_ == ref.n_unconverged_
     assert bat.n_distance_solves_ == ref.n_distance_solves_
     np.testing.assert_allclose(bat.inertia_, ref.inertia_, rtol=1e-5)
+
+
+# --------------------------------------------------------------------------- log barycenter
+
+def _pot_floor():
+    """The floor POT's log-domain barycenter adds before taking logs: 1e-15 in 0.9.4,
+    1e-16 later. Parity is checked against the installed POT with its own floor."""
+    src = inspect.getsource(ot.bregman._barycenter._barycenter_sinkhorn_log)
+    return 1e-15 if "1e-15" in src else 1e-16
+
+
+def _pot_barycenter(x, cost, reg, num_iter, weights=None):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bary, log = ot.barycenter(x.T, cost, reg, weights=weights, method="sinkhorn_log",
+                                  numItermax=num_iter, stopThr=1e-7, log=True)
+    return bary, log["niter"], not any("did not converge" in str(w.message) for w in caught)
+
+
+def _parity_cases():
+    x, _ = _toy_histograms()
+    w = np.random.default_rng(0).random(5)
+    with np.load(FIXTURE) as f:
+        x20, c20 = f["X"][:30], f["C"]
+    return {
+        "1 member": (x[:1], TOY_COST, 0.1, 3000, None),
+        "5 members": (x[[0, 30, 60, 1, 31]], TOY_COST, 0.1, 3000, None),
+        "90 members": (x, TOY_COST, 0.1, 3000, None),
+        "weights": (x[[0, 30, 60, 1, 31]], TOY_COST, 0.1, 3000, w / w.sum()),
+        "1-D fixture cost": (x20, c20, 0.1, 3000, None),
+        "reg 0.02": (x[[0, 30, 60, 1, 31]], TOY_COST, 0.02, 3000, None),
+        "zero bins": (_sparse_histograms()[:10], TOY_COST, 0.1, 3000, None),
+        # POT's loop runs to its cap at the guard, so a short cap keeps this quick.
+        "ratio at the guard": (x[::8], TOY_COST, TOY_COST.max() / BATCHED_MAX_RATIO, 300, None),
+        "capped": (x[[0, 30, 60, 1, 31]], TOY_COST, 0.1, 5, None),
+    }
+
+
+@pytest.mark.parametrize("case", list(_parity_cases()))
+def test_log_barycenter_matches_pot(case):
+    """The vectorised iteration is POT's, so it stops on the same iteration with the same
+    status, and agrees to round-off (measured: below 2e-14 relative)."""
+    x, cost, reg, num_iter, weights = _parity_cases()[case]
+    ref, ref_iter, ref_converged = _pot_barycenter(x, cost, reg, num_iter, weights)
+    with np.errstate(divide="raise", over="raise", invalid="raise"):
+        bary, n_iter, converged = _log_barycenter(x.T, np.exp(-cost / reg), weights, num_iter,
+                                                  1e-7, floor=_pot_floor())
+    assert (n_iter, converged) == (ref_iter, ref_converged)
+    np.testing.assert_allclose(bary, ref, rtol=1e-12, atol=0)
+
+
+def test_log_barycenter_rejects_mismatched_weights():
+    x, _ = _toy_histograms(n_per=2)
+    with pytest.raises(ValueError, match="weights"):
+        _log_barycenter(x.T, np.exp(-TOY_COST / 0.1), np.ones(3) / 3, 10, 1e-7)
+
+
+def test_log_barycenter_cap_warns_once_per_call():
+    x, _ = _toy_histograms(n_per=5)
+    mean = SinkhornBarycenter(TOY_COST, 0.1, "sinkhorn_log", 5, 1e-7)
+    assert mean.vectorized
+    _, n_warned = _n_warned(mean, x)
+    assert n_warned == 1
+
+
+def test_barycenter_path_selection(fixture):
+    """sinkhorn_log (any case) takes the vectorised iteration up to the ratio guard;
+    the existing regression tests therefore exercise it."""
+    assert geometries.sinkhorn(cost=fixture["C"], reg=float(fixture["setting_reg"]))["mean"].vectorized
+    assert geometries.sinkhorn(cost=grid_cost_matrix((12,)))["mean"].vectorized  # test_speedups
+    assert geometries.sinkhorn(cost=grid_cost_matrix((8,)), reg=0.01)["mean"].vectorized
+    assert geometries.sinkhorn(cost=TOY_COST, batched=True)["mean"].vectorized
+    assert SinkhornBarycenter(TOY_COST, 0.1, "SINKHORN_LOG", 10, 1e-7).vectorized
+    assert not geometries.sinkhorn(cost=TOY_COST, method="sinkhorn")["mean"].vectorized
+    above = TOY_COST.max() / (2 * BATCHED_MAX_RATIO)
+    assert not geometries.sinkhorn(cost=TOY_COST, reg=above)["mean"].vectorized
+
+
+def test_barycenter_above_the_guard_is_pot_bit_for_bit():
+    x, _ = _toy_histograms(n_per=4)
+    reg = TOY_COST.max() / (2 * BATCHED_MAX_RATIO)
+    mean = SinkhornBarycenter(TOY_COST, reg, "sinkhorn_log", 200, 1e-7)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ours = mean(x)
+        pot = ot.barycenter(x.T, TOY_COST, reg, method="sinkhorn_log", numItermax=200,
+                            stopThr=1e-7)
+    np.testing.assert_array_equal(ours, pot)
+
+
+def test_vectorised_barycenter_pickles_and_runs_in_threads():
+    import pickle
+    x, _ = _toy_histograms(n_per=10)
+    mean = geometries.sinkhorn(cost=TOY_COST)["mean"]
+    np.testing.assert_array_equal(pickle.loads(pickle.dumps(mean))(x), mean(x))
+    kw = {"max_iter": 10, "init": x[[0, 10, 20]], "reuse": False}
+    serial = _model(**kw, n_jobs=None).fit(x)
+    threads = _model(**kw, backend="threads").fit(x)
+    assert np.array_equal(threads.labels_, serial.labels_)
+    assert (threads.n_iter_, threads.n_mean_solves_) == (serial.n_iter_, serial.n_mean_solves_)
+    np.testing.assert_allclose(threads.cluster_centers_, serial.cluster_centers_, rtol=1e-12)

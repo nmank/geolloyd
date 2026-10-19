@@ -20,6 +20,7 @@ histograms under entropic optimal transport, SPD matrices and linear subspaces.
 ```bash
 pip install geolloyd              # core: numpy, scipy, scikit-learn
 pip install "geolloyd[ot]"        # + POT, for the Sinkhorn/Wasserstein geometry
+pip install "geolloyd[torch]"     # + PyTorch and POT, for GPU and differentiable geometries
 pip install "geolloyd[examples]"  # + what the example notebook needs
 ```
 
@@ -122,7 +123,7 @@ The built-in geometries are documented with their pairs:
 | Preset | `distance` (loss) | `mean` | Consistency |
 |---|---|---|---|
 | `euclidean()` | squared Euclidean | arithmetic mean | exact |
-| `sinkhorn(cost, reg)` | entropic OT cost (`ot.sinkhorn2`) | entropic barycenter (`ot.barycenter`) | approximate (see below) |
+| `sinkhorn(cost, reg)` | entropic OT cost (`ot.sinkhorn2`) | entropic barycenter (`ot.barycenter`'s iteration) | approximate (see below) |
 | `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
@@ -158,8 +159,11 @@ which accepts zero bins. The method is:
 
 - **Assignment.** Each histogram goes to the center with the lowest entropic transport
   cost, computed with `ot.sinkhorn2` (Cuturi 2013) against all centers at once.
-- **Update.** Each center becomes the entropic Wasserstein barycenter of its members,
-  computed with `ot.barycenter` (Cuturi & Doucet 2014; Benamou et al. 2015).
+- **Update.** Each center becomes the entropic Wasserstein barycenter of its members
+  (Cuturi & Doucet 2014; Benamou et al. 2015). With the default `method="sinkhorn_log"`
+  it runs `ot.barycenter`'s log-domain iteration, vectorised over the members instead of
+  looping over them in Python: it stops on the same iteration as POT and matches it to
+  round-off. Above `cost.max() / reg = 500` it calls `ot.barycenter` itself.
 - **Stopping.** Center movement is measured with *exact* OT, `ot.emd2`, between each old
   and new center (both renormalised to unit mass). Exact OT is zero when a center doesn't
   move, which the entropic cost is not. The fit stops after `center_patience` consecutive
@@ -170,8 +174,8 @@ which accepts zero bins. The method is:
   value; see `geolloyd.geometries.sinkhorn.CENTER_TOL`.
 - **`reg`** is the entropic regularisation. Larger values make solves cheaper and better
   conditioned but blur the barycenters; smaller values need more solver iterations.
-- **`method`, `num_iter`, `stop_thr`** are passed to POT. The default
-  `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
+- **`method`, `num_iter`, `stop_thr`** are passed to POT, and mean the same in the
+  vectorised barycenter. The default `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
   its last iterate and is counted in `n_unconverged_`, with one aggregated
   `ConvergenceWarning` per fit.
 - **`batched=True`** solves every (histogram, center) pair of an assignment batch at once.
@@ -189,21 +193,22 @@ which accepts zero bins. The method is:
   every core, so `"processes"` would oversubscribe them:
 
   ```python
-  GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True, method="sinkhorn"),
-           batch_size=1024, backend="serial")
+  GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True), batch_size=1024,
+           backend="serial")
   ```
 
-  Once the distance is batched, the `sinkhorn_log` barycenter takes almost all of the fit
-  time (about 4 ms per member histogram on 42 bins). `method="sinkhorn"` runs the
-  barycenter as plain Sinkhorn too, which is a few hundred times faster. On the 6 × 7
-  grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9 in
-  exact OT. That is far below `center_tol`.
+  Once the distance is batched, the barycenter is about half of the fit time.
+  `method="sinkhorn"` runs it as plain Sinkhorn too, 2 to 2.5 times faster. On the
+  6 × 7 grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9
+  in exact OT, far below `center_tol`. The log-domain barycenter stays the default
+  because it is the stable one at small `reg`.
 
-  On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads, the default path
-  (8 processes, `batch_size=32`) took 2,080 s. `batched=True, method="sinkhorn"` with
-  `batch_size=2048` took 10.7 s (194×), with the same labels and 22 iterations. Batching
-  only the distance gave just 1.6×, because the log-domain barycenter then took 1,257 s
-  (`bench/sinkhorn_batched.py`).
+  On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads
+  (`bench/sinkhorn_batched.py`), the default path (8 processes, `batch_size=32`) took
+  1,422 s. With `batched=True` and `batch_size=2048`, the fit took 25.2 s (56×) with the
+  default barycenter and 22.9 s (62×) with `method="sinkhorn"`, each with the same labels
+  and 22 iterations. Timings on this machine vary by up to about 1.7× between runs, so
+  compare rows within one run.
 
 #### Choosing a cost matrix
 
@@ -245,6 +250,70 @@ columns, shape `(n, d, p)`, with the same p for all points.
   side by side (Draper et al. 2014).
 - The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
   metric.
+
+## PyTorch: GPUs and gradients
+
+With `pip install "geolloyd[torch]"`, two pieces run in PyTorch. Both are dual-mode:
+
+- **Called by `GeoLloyd`, with numpy arrays,** they compute on their `device` (default:
+  CUDA if available, else CPU) without gradients and return float64 numpy.
+- **Called with tensors,** they return tensors, and autograd flows through them, so the
+  same objects can sit inside a model.
+
+The pieces:
+
+- **`sinkhorn_torch(cost, reg, ...)`** is `sinkhorn(cost, reg, batched=True)` in PyTorch:
+  the same batched distance and the same vectorised log-domain barycenter, agreeing with it
+  to round-off in float64. Gradients are exact: autograd differentiates through the
+  Sinkhorn iterations, so they are gradients of the transport cost that `distance`
+  returns. Memory then grows with iterations × problems, and a zero bin gets a
+  near-infinite gradient.
+
+  ```python
+  import torch
+  from geolloyd.geometries import sinkhorn_torch
+
+  model = GeoLloyd(8, **sinkhorn_torch(C, reg=0.1), batch_size=2048,
+                   backend="serial").fit(H)
+  feats = torch.tensor(H[:64], requires_grad=True)     # e.g. a network's output
+  D = model.distance(feats, model.cluster_centers_)     # (64, 8) tensor
+  D.min(dim=1).values.sum().backward()                  # gradients reach feats
+  ```
+
+- **`torch_geometry(distance, mean)`** wraps your own PyTorch functions the same way:
+
+  ```python
+  from geolloyd import torch_geometry
+
+  def sq_euclidean(X, C):
+      return torch.cdist(X.flatten(1), C.flatten(1)) ** 2
+
+  def mean(X, weights=None, init=None):
+      return X.mean(dim=0)
+
+  GeoLloyd(4, **torch_geometry(sq_euclidean, mean), backend="serial").fit(X)
+  ```
+
+Precision and devices:
+
+- **float32** (`dtype="float32"`) is opt-in, with limits measured against float64
+  (`geolloyd.geometries.sinkhorn_torch`):
+  - `cost.max() / reg` must not exceed 60 (float64 allows 500). Beyond about 87,
+    `exp(-cost / reg)` leaves float32's normal range.
+  - Solves stop at a `stop_thr` of 1e-7 for the distance and 1e-6 for the barycenter.
+    Below those, float32 solves stop converging, so a smaller `stop_thr` is refused.
+  - On CUDA, TF32 matmuls must be off (`torch.set_float32_matmul_precision("highest")`).
+    The geometry refuses to run with them on.
+- **On CUDA**, use `backend="serial"` (or `"threads"`) and a large `batch_size`. Worker
+  processes refuse CUDA, because each would open its own CUDA context.
+- **Speed.** In the same run as the 20,000-histogram benchmark above (k = 8,
+  `batch_size=2048`, `bench/sinkhorn_batched.py --torch`), `sinkhorn_torch` took 9.2 s on
+  the CPU in float64, 10.5 s on an RTX 3050 laptop GPU in float64, and 1.5 s on that GPU
+  in float32, against 25.2 s for `sinkhorn(batched=True)`. All three gave the default
+  path's labels. Consumer GPUs run float64 at a small fraction of their float32 speed, so
+  there only float32 gains.
+- `import geolloyd` never imports PyTorch. POT imports it whenever it is installed, so
+  `sinkhorn()` does too; set `POT_BACKEND_DISABLE_PYTORCH=1` to stop that.
 
 ## Parameters and diagnostics
 
