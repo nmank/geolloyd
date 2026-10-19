@@ -122,7 +122,7 @@ The built-in geometries are documented with their pairs:
 | Preset | `distance` (loss) | `mean` | Consistency |
 |---|---|---|---|
 | `euclidean()` | squared Euclidean | arithmetic mean | exact |
-| `sinkhorn(cost, reg)` | entropic OT cost (`ot.sinkhorn2`) | entropic barycenter (`ot.barycenter`) | approximate (see below) |
+| `sinkhorn(cost, reg)` | entropic OT cost (`ot.sinkhorn2`) | entropic barycenter (`ot.barycenter`'s iteration) | approximate (see below) |
 | `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
@@ -158,8 +158,11 @@ which accepts zero bins. The method is:
 
 - **Assignment.** Each histogram goes to the center with the lowest entropic transport
   cost, computed with `ot.sinkhorn2` (Cuturi 2013) against all centers at once.
-- **Update.** Each center becomes the entropic Wasserstein barycenter of its members,
-  computed with `ot.barycenter` (Cuturi & Doucet 2014; Benamou et al. 2015).
+- **Update.** Each center becomes the entropic Wasserstein barycenter of its members
+  (Cuturi & Doucet 2014; Benamou et al. 2015). With the default `method="sinkhorn_log"`
+  it runs `ot.barycenter`'s log-domain iteration, vectorised over the members instead of
+  looping over them in Python: it stops on the same iteration as POT and matches it to
+  round-off. Above `cost.max() / reg = 500` it calls `ot.barycenter` itself.
 - **Stopping.** Center movement is measured with *exact* OT, `ot.emd2`, between each old
   and new center (both renormalised to unit mass). Exact OT is zero when a center doesn't
   move, which the entropic cost is not. The fit stops after `center_patience` consecutive
@@ -170,8 +173,8 @@ which accepts zero bins. The method is:
   value; see `geolloyd.geometries.sinkhorn.CENTER_TOL`.
 - **`reg`** is the entropic regularisation. Larger values make solves cheaper and better
   conditioned but blur the barycenters; smaller values need more solver iterations.
-- **`method`, `num_iter`, `stop_thr`** are passed to POT. The default
-  `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
+- **`method`, `num_iter`, `stop_thr`** are passed to POT, and mean the same in the
+  vectorised barycenter. The default `method="sinkhorn_log"` is stable at small `reg`. A solve that reaches `num_iter` keeps
   its last iterate and is counted in `n_unconverged_`, with one aggregated
   `ConvergenceWarning` per fit.
 - **`batched=True`** solves every (histogram, center) pair of an assignment batch at once.
@@ -189,21 +192,21 @@ which accepts zero bins. The method is:
   every core, so `"processes"` would oversubscribe them:
 
   ```python
-  GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True, method="sinkhorn"),
-           batch_size=1024, backend="serial")
+  GeoLloyd(8, **sinkhorn(cost=C, reg=0.1, batched=True), batch_size=1024,
+           backend="serial")
   ```
 
-  Once the distance is batched, the `sinkhorn_log` barycenter takes almost all of the fit
-  time (about 4 ms per member histogram on 42 bins). `method="sinkhorn"` runs the
-  barycenter as plain Sinkhorn too, which is a few hundred times faster. On the 6 × 7
-  grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9 in
-  exact OT. That is far below `center_tol`.
+  Once the distance is batched, the barycenter is about half of the fit time.
+  `method="sinkhorn"` runs it as plain Sinkhorn too, about 2.5 times faster. On the
+  6 × 7 grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9
+  in exact OT, far below `center_tol`. The log-domain barycenter stays the default
+  because it is the stable one at small `reg`.
 
-  On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads, the default path
-  (8 processes, `batch_size=32`) took 2,080 s. `batched=True, method="sinkhorn"` with
-  `batch_size=2048` took 10.7 s (194×), with the same labels and 22 iterations. Batching
-  only the distance gave just 1.6×, because the log-domain barycenter then took 1,257 s
-  (`bench/sinkhorn_batched.py`).
+  On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads
+  (`bench/sinkhorn_batched.py`), the default path (8 processes, `batch_size=32`) took
+  1,414 s. With `batched=True` and `batch_size=2048`, the fit took 17.8 s (80×) with the
+  default barycenter and 13.4 s (105×) with `method="sinkhorn"`, each with the same labels
+  and 22 iterations.
 
 #### Choosing a cost matrix
 

@@ -413,9 +413,10 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         ``batch_size=32`` hides most of the gain, ``batch_size=None`` falls out of cache,
         and the matrix products are already multithreaded by BLAS,
         so ``"processes"`` oversubscribes the cores. With the distance batched, the
-        ``sinkhorn_log`` barycenter dominates the fit; ``method="sinkhorn"`` makes it
-        plain Sinkhorn as well, which is much faster. It stays finite up to the same
-        ratio limit, but from a ratio of about 100 it can need more than ``num_iter``.
+        barycenter is about half of the fit; ``method="sinkhorn"`` makes it plain
+        Sinkhorn as well, about 2.5x faster than the vectorised ``sinkhorn_log`` one. It
+        stays finite up to the same ratio limit, but from a ratio of about 100 it can
+        need more than ``num_iter``.
 
     Rows of ``X`` must be nonnegative with positive mass. With ``batched=False`` every
     bin must also be positive, because the per-row distance takes the log of every bin;
