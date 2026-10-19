@@ -20,6 +20,7 @@ histograms under entropic optimal transport, SPD matrices and linear subspaces.
 ```bash
 pip install geolloyd              # core: numpy, scipy, scikit-learn
 pip install "geolloyd[ot]"        # + POT, for the Sinkhorn/Wasserstein geometry
+pip install "geolloyd[torch]"     # + PyTorch and POT, for GPU and differentiable geometries
 pip install "geolloyd[examples]"  # + what the example notebook needs
 ```
 
@@ -248,6 +249,64 @@ columns, shape `(n, d, p)`, with the same p for all points.
   side by side (Draper et al. 2014).
 - The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
   metric.
+
+## PyTorch: GPUs and gradients
+
+With `pip install "geolloyd[torch]"`, two pieces run in PyTorch. Both are dual-mode:
+
+- **Called by `GeoLloyd`, with numpy arrays,** they compute on their `device` (default:
+  CUDA if available, else CPU) without gradients and return float64 numpy.
+- **Called with tensors,** they return tensors, and autograd flows through them, so the
+  same objects can sit inside a model.
+
+The pieces:
+
+- **`sinkhorn_torch(cost, reg, ...)`** is `sinkhorn(cost, reg, batched=True)` in PyTorch:
+  the same batched distance and the same vectorised log-domain barycenter, agreeing with it
+  to round-off in float64. Gradients are exact: autograd differentiates through the
+  Sinkhorn iterations, so they are gradients of the transport cost that `distance`
+  returns. Memory then grows with iterations × problems, and a zero bin gets a
+  near-infinite gradient.
+
+  ```python
+  import torch
+  from geolloyd.geometries import sinkhorn_torch
+
+  model = GeoLloyd(8, **sinkhorn_torch(C, reg=0.1), batch_size=2048,
+                   backend="serial").fit(H)
+  feats = torch.tensor(H[:64], requires_grad=True)     # e.g. a network's output
+  D = model.distance(feats, model.cluster_centers_)     # (64, 8) tensor
+  D.min(dim=1).values.sum().backward()                  # gradients reach feats
+  ```
+
+- **`torch_geometry(distance, mean)`** wraps your own PyTorch functions the same way:
+
+  ```python
+  from geolloyd import torch_geometry
+
+  def sq_euclidean(X, C):
+      return torch.cdist(X.flatten(1), C.flatten(1)) ** 2
+
+  def mean(X, weights=None, init=None):
+      return X.mean(dim=0)
+
+  GeoLloyd(4, **torch_geometry(sq_euclidean, mean), backend="serial").fit(X)
+  ```
+
+Precision and devices:
+
+- **float32** (`dtype="float32"`) is opt-in, with limits measured against float64
+  (`geolloyd.geometries.sinkhorn_torch`):
+  - `cost.max() / reg` must not exceed 60 (float64 allows 500). Beyond about 87,
+    `exp(-cost / reg)` leaves float32's normal range.
+  - Solves stop at a `stop_thr` of 1e-7 for the distance and 1e-6 for the barycenter.
+    Below those, float32 solves stop converging, so a smaller `stop_thr` is refused.
+  - On CUDA, TF32 matmuls must be off (`torch.set_float32_matmul_precision("highest")`).
+    The geometry refuses to run with them on.
+- **On CUDA**, use `backend="serial"` (or `"threads"`) and a large `batch_size`. Worker
+  processes refuse CUDA, because each would open its own CUDA context.
+- `import geolloyd` never imports PyTorch. POT imports it whenever it is installed, so
+  `sinkhorn()` does too; set `POT_BACKEND_DISABLE_PYTORCH=1` to stop that.
 
 ## Parameters and diagnostics
 

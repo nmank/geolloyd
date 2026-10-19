@@ -3,6 +3,7 @@
     python bench/snapshot.py save OUT.npz
     python bench/snapshot.py compare BASE.npz NEW.npz [--roundoff-tag log_barycenter]
     python bench/snapshot.py compare-csv BASE.csv NEW.csv --key kind,config,n,k
+    python bench/snapshot.py torch-check OUT.npz     # needs PyTorch
 
 ``save`` fits each configuration below and stores every fitted attribute, plus direct
 ``SinkhornBarycenter`` outputs and their ConvergenceWarning counts, and which barycenter
@@ -13,6 +14,10 @@ with ``--roundoff-tag`` must agree to round-off (integers, labels and flags exac
 floats to rtol 1e-9, the paper-fixture standard), must have taken the vectorized path in
 NEW, and the tag as a whole must show a nonzero difference, so a silent fallback to the
 old path cannot pass. Every other configuration must be bitwise identical.
+
+``torch-check`` fits the PyTorch geometries next to their numpy counterparts and requires
+the round-off profile in float64 (CPU, and CUDA when available); in float32 on CUDA it
+requires ARI 1 on well-separated blobs and reports the rest.
 
 ``compare-csv`` matches benchmark rows by key, ignores timing columns, and requires the
 rest to match exactly, except float agreement columns, which may differ by round-off.
@@ -265,6 +270,104 @@ def compare(base_path, new_path, roundoff_tags):
     return failures
 
 
+# --------------------------------------------------------------------------- torch-check
+
+def _torch_sq_euclidean(X, C):
+    Xf, Cf = X.reshape(len(X), -1), C.reshape(len(C), -1)
+    return ((Xf * Xf).sum(1)[:, None] - 2.0 * Xf @ Cf.T + (Cf * Cf).sum(1)[None, :]).clamp_min(0)
+
+
+def _torch_mean(X, weights=None, init=None):
+    return X.mean(dim=0) if weights is None else (weights[:, None] * X).sum(0) / weights.sum()
+
+
+def _agree(ref, new, atol=None):
+    """Round-off profile between two fit records; returns a list of failures."""
+    atol = {**ATOL, **(atol or {})}
+    failures = []
+    for field, a in ref.items():
+        b = new[field]
+        if a.shape != b.shape:
+            failures.append(f"{field}: shape {a.shape} vs {b.shape}")
+        elif a.dtype.kind == "f":
+            if not np.allclose(b, a, rtol=RTOL, atol=atol.get(field, 0.0), equal_nan=True):
+                abs_d, rel_d = _diff(a, b)
+                failures.append(f"{field}: max|d|={abs_d:.2e} rel={rel_d:.2e}")
+        elif not np.array_equal(a, b):
+            failures.append(f"{field}: {np.count_nonzero(a != b)} of {a.size} entries differ")
+    return failures
+
+
+def torch_check(out):
+    """PyTorch geometries against their numpy counterparts, fit for fit."""
+    import torch
+    from sklearn.metrics import adjusted_rand_score
+
+    import ot
+    from geolloyd import torch_geometry
+    from geolloyd.geometries.cost import grid_cost_matrix
+
+    def fit(geo, X, k, **kw):
+        model = GeoLloyd(k, **geo, random_state=0, backend="serial", **kw)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.fit(X)
+        return model
+
+    failures, record = [], {}
+    devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+    X = data.vectors(600, dim=8, k=4, seed=0)[0]
+    ref = fit(geometries.euclidean(), X, 4)
+    # A settled center's shift is d(c, c) = |c|^2 - 2 c.c + |c|^2, which cancels to round-off
+    # of |c|^2 (exactly 0 in numpy, a couple of ulps in torch, whose sum and matmul round
+    # differently). ATOL's 1e-13 is set for unit-mass histograms; here |c|^2 is in the
+    # hundreds, so the floor scales with it: 8 ulps of the largest |c|^2.
+    shift_atol = 8 * np.finfo(float).eps * float((ref.cluster_centers_ ** 2).sum(axis=1).max())
+    for device in devices:
+        new = fit(torch_geometry(_torch_sq_euclidean, _torch_mean, device=device), X, 4)
+        bad = _agree(_fit_record(ref), _fit_record(new),
+                     atol={"center_shift_history_": max(ATOL["center_shift_history_"], shift_atol)})
+        failures += [f"euclidean {device}: {b}" for b in bad]
+        print(f"torch_geometry euclidean {device:4s} float64: "
+              f"{'agrees to round-off' if not bad else 'FAIL'}")
+
+    C = grid_cost_matrix((6, 7))
+    H = data.histograms(2000, grid=(6, 7), k=4, seed=0)[0]
+    kw = {"batch_size": None}
+    t = time.perf_counter()
+    ref = fit(geometries.sinkhorn(cost=C, batched=True), H, 4, **kw)
+    print(f"numpy batched sinkhorn: {time.perf_counter() - t:.2f}s, n_iter={ref.n_iter_}")
+    for device in devices:
+        t = time.perf_counter()
+        new = fit(geometries.sinkhorn_torch(C, device=device), H, 4, **kw)
+        seconds = time.perf_counter() - t
+        bad = _agree(_fit_record(ref), _fit_record(new))
+        failures += [f"sinkhorn_torch {device} float64: {b}" for b in bad]
+        for field, value in _fit_record(new).items():
+            record[f"sinkhorn_torch_{device}_float64/{field}"] = value
+        print(f"sinkhorn_torch {device:4s} float64: {seconds:.2f}s, "
+              f"{'agrees to round-off' if not bad else 'FAIL: ' + '; '.join(bad)}")
+    if "cuda" in devices:
+        toy = _toy_histograms()
+        y = np.repeat(np.arange(3), 30)
+        model = fit(geometries.sinkhorn_torch(C, device="cuda", dtype="float32"), toy, 3, **kw)
+        ari_toy = adjusted_rand_score(y, model.labels_)
+        if ari_toy != 1.0:
+            failures.append(f"sinkhorn_torch cuda float32: ARI {ari_toy} on the toy blobs")
+        t = time.perf_counter()
+        new = fit(geometries.sinkhorn_torch(C, device="cuda", dtype="float32"), H, 4, **kw)
+        seconds = time.perf_counter() - t
+        emd = max(float(ot.emd2(a / a.sum(), b / b.sum(), C))
+                  for a, b in zip(ref.cluster_centers_, new.cluster_centers_))
+        print(f"sinkhorn_torch cuda float32: {seconds:.2f}s; toy-blob ARI {ari_toy:.4f} (gated); "
+              f"vs numpy float64 on 2000 rows: ARI {adjusted_rand_score(ref.labels_, new.labels_):.4f}, "
+              f"label diffs {int((ref.labels_ != new.labels_).sum())}, max center emd2 {emd:.1e}, "
+              f"inertia rel diff {abs(new.inertia_ - ref.inertia_) / ref.inertia_:.1e}, "
+              f"n_iter {new.n_iter_} (float64 {ref.n_iter_})")
+    np.savez(out, **record)
+    return failures
+
+
 # --------------------------------------------------------------------------- compare-csv
 
 AGREEMENT = {"max_center_emd2", "inertia_rel_diff", "max_abs_diff", "near_tie_gap"}
@@ -324,6 +427,8 @@ def main():
     p.add_argument("base", type=Path)
     p.add_argument("new", type=Path)
     p.add_argument("--roundoff-tag", action="append", default=[])
+    p = sub.add_parser("torch-check")
+    p.add_argument("out", type=Path)
     p = sub.add_parser("compare-csv")
     p.add_argument("base", type=Path)
     p.add_argument("new", type=Path)
@@ -336,6 +441,9 @@ def main():
         return
     if args.cmd == "compare":
         failures = compare(args.base, args.new, set(args.roundoff_tag))
+    elif args.cmd == "torch-check":
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        failures = torch_check(args.out)
     else:
         failures = compare_csv(args.base, args.new, args.key.split(","))
     if failures:

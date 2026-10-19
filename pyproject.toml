@@ -26,6 +26,7 @@ classifiers = [
 
 [project.optional-dependencies]
 ot = ["POT>=0.9.4"]
+torch = ["torch>=2.1", "POT>=0.9.4"]
 test = ["pytest"]
 bench = ["matplotlib", "pandas", "pyriemann", "jax[cpu]", "ott-jax"]
 examples = ["matplotlib", "pandas", "nbconvert", "ipykernel"]

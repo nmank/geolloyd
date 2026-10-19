@@ -28,6 +28,22 @@ jobs:
       - name: Test
         run: python -m pytest -q
 
+  torch:
+    name: ubuntu-latest / py3.12 / ot,torch,test (CPU torch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        # CPU torch first, so the extra does not pull the multi-GB CUDA build.
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[ot,torch,test]"
+      - name: Test
+        run: python -m pytest -q
+
   min-deps:
     name: lower bounds / py3.11
     runs-on: ubuntu-latest
