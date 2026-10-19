@@ -198,16 +198,17 @@ which accepts zero bins. The method is:
   ```
 
   Once the distance is batched, the barycenter is about half of the fit time.
-  `method="sinkhorn"` runs it as plain Sinkhorn too, about 2.5 times faster. On the
+  `method="sinkhorn"` runs it as plain Sinkhorn too, 2 to 2.5 times faster. On the
   6 × 7 grid, at `reg` 0.02 to 0.1, its centers matched the log-domain ones to about 1e-9
   in exact OT, far below `center_tol`. The log-domain barycenter stays the default
   because it is the stable one at small `reg`.
 
   On 20,000 synthetic 42-bin histograms with k = 8 and 8 BLAS threads
   (`bench/sinkhorn_batched.py`), the default path (8 processes, `batch_size=32`) took
-  1,414 s. With `batched=True` and `batch_size=2048`, the fit took 17.8 s (80×) with the
-  default barycenter and 13.4 s (105×) with `method="sinkhorn"`, each with the same labels
-  and 22 iterations.
+  1,422 s. With `batched=True` and `batch_size=2048`, the fit took 25.2 s (56×) with the
+  default barycenter and 22.9 s (62×) with `method="sinkhorn"`, each with the same labels
+  and 22 iterations. Timings on this machine vary by up to about 1.7× between runs, so
+  compare rows within one run.
 
 #### Choosing a cost matrix
 
@@ -305,6 +306,12 @@ Precision and devices:
     The geometry refuses to run with them on.
 - **On CUDA**, use `backend="serial"` (or `"threads"`) and a large `batch_size`. Worker
   processes refuse CUDA, because each would open its own CUDA context.
+- **Speed.** In the same run as the 20,000-histogram benchmark above (k = 8,
+  `batch_size=2048`, `bench/sinkhorn_batched.py --torch`), `sinkhorn_torch` took 9.2 s on
+  the CPU in float64, 10.5 s on an RTX 3050 laptop GPU in float64, and 1.5 s on that GPU
+  in float32, against 25.2 s for `sinkhorn(batched=True)`. All three gave the default
+  path's labels. Consumer GPUs run float64 at a small fraction of their float32 speed, so
+  there only float32 gains.
 - `import geolloyd` never imports PyTorch. POT imports it whenever it is installed, so
   `sinkhorn()` does too; set `POT_BACKEND_DISABLE_PYTORCH=1` to stop that.
 
