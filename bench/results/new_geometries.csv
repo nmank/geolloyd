@@ -1,0 +1,38 @@
+experiment,setting,metric,value
+kernels,"euclidean serial, scipy/numpy, n=100000 dims=8x39 k=16",fit_s,3.3
+kernels,"euclidean serial, scipy/numpy, n=100000 dims=8x39 k=16",s_per_iter,0.4713
+kernels,"tree_w1 serial, scipy/numpy, n=100000 dims=8x39 k=16",fit_s,6.97
+kernels,"tree_w1 serial, scipy/numpy, n=100000 dims=8x39 k=16",s_per_iter,0.1244
+kernels,"tree_w1 threads16, scipy/numpy, n=100000 dims=8x39 k=16",fit_s,3.03
+kernels,"tree_w1 threads16, scipy/numpy, n=100000 dims=8x39 k=16",s_per_iter,0.054
+kernels,"euclidean serial, torch, n=100000 dims=8x39 k=16",fit_s,1.49
+kernels,"euclidean serial, torch, n=100000 dims=8x39 k=16",s_per_iter,0.2125
+kernels,"tree_w1 serial, torch, n=100000 dims=8x39 k=16",fit_s,2.37
+kernels,"tree_w1 serial, torch, n=100000 dims=8x39 k=16",s_per_iter,0.0422
+kernels,"tree_w1 threads16, torch, n=100000 dims=8x39 k=16",fit_s,2.21
+kernels,"tree_w1 threads16, torch, n=100000 dims=8x39 k=16",s_per_iter,0.0395
+kernels,euclidean serial,same_labels_both_paths,True
+kernels,tree_w1 serial,same_labels_both_paths,True
+kernels,tree_w1 threads16,same_labels_both_paths,True
+pointcloud,"2000 pairs m=10 d=8 N(0,9), reg=1",cost_max,701.7
+pointcloud,eps_scaling=None iters=20,max_rel_cost_err,2.89e-01
+pointcloud,eps_scaling=None iters=100,max_rel_cost_err,1.53e-01
+pointcloud,"eps_scaling=(0.5, 10) iters=20",max_rel_cost_err,3.24e-03
+pointcloud,"eps_scaling=(0.5, 10) iters=100",max_rel_cost_err,8.65e-04
+pointcloud,"barycenter 4000 members, bary_iter=5",s,1.16
+pointcloud,"barycenter 4000 members, bary_iter=20",s,4.76
+pointcloud,"float32 vs float64, alpha=1 (alpha*T)^2=1e+02",max_rel_err,9.50e-07
+pointcloud,"float32 vs float64, alpha=10 (alpha*T)^2=1e+04",max_rel_err,3.38e-06
+pointcloud,"float32 vs float64, alpha=100 (alpha*T)^2=1e+06",max_rel_err,3.26e-04
+pointcloud,"float32 vs float64, alpha=1000 (alpha*T)^2=1e+08",max_rel_err,2.07e-02
+pointcloud,fit n=5000 m=10 d=4 k=8 float32,fit_s,78.7
+pointcloud,fit n=5000 m=10 d=4 k=8 float32,n_iter,33
+unbalanced,"distance 1024x16, 20 measures of 10 bins, reg=0.1",s,16.27
+unbalanced,"fit n=2000, 10 measures of 10 bins, k=8, reg_m=0.5",fit_s,84.7
+unbalanced,"fit n=2000, 10 measures of 10 bins, k=8, reg_m=0.5",n_iter,72
+unbalanced,"fit n=2000, 10 measures of 10 bins, k=8, reg_m=4.0",fit_s,210.4
+unbalanced,"fit n=2000, 10 measures of 10 bins, k=8, reg_m=4.0",n_iter,27
+unbalanced,"ot.unbalanced.uot_1d, 45 pairs, reg_m=0.5, FW iters=100",max_abs_err,2.975
+unbalanced,"ot.unbalanced.uot_1d, 45 pairs, reg_m=0.5, FW iters=100",median_exact_cost,1.43
+unbalanced,"ot.unbalanced.uot_1d, 45 pairs, reg_m=0.5, FW iters=500",max_abs_err,0.693
+unbalanced,"ot.unbalanced.uot_1d, 45 pairs, reg_m=0.5, FW iters=500",median_exact_cost,1.43
