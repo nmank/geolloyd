@@ -47,6 +47,8 @@ CASES = {
                           lambda M, E: expm(logm(M) + 0.5 * (E + E.T)), 1e-8),
     "subspace_chordal": (geometries.subspace_chordal, _subspaces,
                          lambda M, E: np.linalg.qr(M + E)[0], 1e-9),
+    "wasserstein1": (lambda: geometries.wasserstein1(8), _histograms,
+                     lambda M, E: M * np.exp(E) / (M * np.exp(E)).sum(), 1e-12),
 }
 
 

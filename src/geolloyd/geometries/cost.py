@@ -4,6 +4,18 @@ import numpy as np
 _METRICS = ("sqeuclidean", "euclidean")
 
 
+def _axis_coords(n, step):
+    """Bin coordinates along one axis: unit spacing (None), a scalar width, or coordinates."""
+    if step is None:
+        return np.arange(n, dtype=float)
+    if np.isscalar(step):
+        return np.arange(n, dtype=float) * float(step)
+    coords = np.asarray(step, dtype=float)
+    if coords.shape != (n,):
+        raise ValueError(f"spacing coordinates must have shape ({n},), got {coords.shape}")
+    return coords
+
+
 def grid_cost_matrix(shape, metric="sqeuclidean", normalize=True, spacing=None):
     """Pairwise ground cost between the bins of an n-D grid, in flattened (C) order.
 
@@ -35,18 +47,7 @@ def grid_cost_matrix(shape, metric="sqeuclidean", normalize=True, spacing=None):
     if len(spacing) != len(shape):
         raise ValueError(f"spacing needs one entry per axis ({len(shape)}), got {len(spacing)}")
 
-    axes = []
-    for n, step in zip(shape, spacing):
-        if step is None:
-            axes.append(np.arange(n, dtype=float))
-        elif np.isscalar(step):
-            axes.append(np.arange(n, dtype=float) * float(step))
-        else:
-            coords = np.asarray(step, dtype=float)
-            if coords.shape != (n,):
-                raise ValueError(f"spacing coordinates must have shape ({n},), got {coords.shape}")
-            axes.append(coords)
-
+    axes = [_axis_coords(n, step) for n, step in zip(shape, spacing)]
     grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, len(shape))
     diff = grid[:, None, :] - grid[None, :, :]
     C = np.einsum("ijd,ijd->ij", diff, diff)
