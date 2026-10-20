@@ -14,8 +14,9 @@ matrices, flag means of subspaces, or your own. To that end:
 Empty clusters are restarted (or retired), convergence is measured in the geometry's own
 terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
 histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
-histograms on a tree under exact tree-Wasserstein, point clouds (for example time series
-as `(t, value)` points) under entropic optimal transport, SPD matrices and linear subspaces.
+histograms on a tree under exact tree-Wasserstein, nonnegative measures of any mass under
+unbalanced entropic optimal transport, point clouds (for example time series as `(t, value)`
+points) under entropic optimal transport, SPD matrices and linear subspaces.
 
 ## Install
 
@@ -131,6 +132,7 @@ The built-in geometries are documented with their pairs:
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
 | `tree_wasserstein(emb)` | exact W1 under a tree metric (L1 on embedded subtree masses) | coordinate-wise median of the embeddings | exact (centers relaxed, see below) |
+| `unbalanced_sinkhorn(cost)` | unbalanced OT cost (KL marginal penalties) at the entropic plan | unbalanced entropic barycenter | approximate (see below) |
 | `point_cloud_sinkhorn()` | entropic OT cost between uniform point clouds | free-support entropic barycenter | approximate (see below) |
 
 `GeoLloyd` records the inertia of every assignment pass in `inertia_history_`. It warns
@@ -333,6 +335,53 @@ columns, shape `(n, d, p)`, with the same p for all points.
   side by side (Draper et al. 2014).
 - The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
   metric.
+
+### Measures of any mass under unbalanced OT: `unbalanced_sinkhorn(cost, reg=0.05, reg_m=1.0)`
+Needs PyTorch (`geolloyd[torch]`). Points are nonnegative measures on n fixed bins, of any
+total mass and with zero bins allowed, shape `(n_bins,)`. With shape `(n, ..., n_bins)`
+each point holds several measures and the loss sums over them, for example one measure
+over time per variable of a multivariate series. All bins share one ground `cost`. Mass need not be conserved:
+creating or destroying it costs `reg_m` times a generalised KL divergence on each marginal
+(Chizat et al. 2018). This is the problem POT solves in
+`ot.unbalanced.sinkhorn_unbalanced`.
+
+```python
+from geolloyd.geometries import unbalanced_sinkhorn
+from geolloyd.geometries.cost import grid_cost_matrix
+
+C = grid_cost_matrix((T,), metric="euclidean", normalize=False)   # |t - t'| in steps
+model = GeoLloyd(8, **unbalanced_sinkhorn(C, reg=0.1, reg_m=2.0), batch_size=1024,
+                 backend="serial").fit(X)                         # X: (n, S, T) masses
+```
+
+- **Distance.** The unregularised unbalanced cost
+  `<P, C> + reg_m KL(P1 | a) + reg_m KL(Pᵀ1 | b)` at the plan P of the entropic problem
+  (POT's `reg_type="entropy"`). It is POT's `total_cost` without the entropy term, so it
+  tends to the exact unbalanced cost as `reg` shrinks. All (point, center, measure)
+  problems of a batch are solved together, in the log domain, so empty bins and empty
+  measures are safe. The tests check it against `ot.unbalanced.sinkhorn_unbalanced` and, at
+  small `reg`, against the exact `ot.unbalanced.lbfgsb_unbalanced`.
+- **Mean.** POT's `barycenter_unbalanced_sinkhorn` (fixed support), in the log domain and
+  vectorised over the measures. It matches `ot.unbalanced.barycenter_unbalanced` in the
+  tests. The pair is consistent only approximately, so the preset turns the inertia check
+  off. Center movement is the L1 change of the bins: the entropic distance never reaches
+  zero, so no tolerance on it could be met.
+- **`reg_m`.** Destroying mass m and recreating it elsewhere costs at most about
+  `2 reg_m m`, while moving it costs `m · cost`. Mass is therefore moved only across costs
+  below about `2 reg_m`. On a time axis in unit steps, `reg_m` is roughly the largest shift
+  still treated as "the same, earlier or later". Large values approach balanced OT
+  (between measures of equal mass), but slow convergence: the scaling exponent
+  `reg_m / (reg_m + reg)` tends to 1.
+- **Speed.** In `bench/new_geometries.py`, on the CPU in float64 with `reg=0.1`, the points carry 20 step-like
+  measures of 10 bins each. Distances from 1,024 such points to 16 centers took 16 s. A
+  GPU (`device="cuda"`) is the intended setting. Fits slow down as `reg_m` grows. On
+  2,000 points of 10 such measures with k = 8, a fit took 85 s at `reg_m=0.5` (72
+  iterations) and 210 s at `reg_m=4` (27 iterations).
+- **Why not `ot.unbalanced.uot_1d`.** POT's exact 1-D solver (Frank–Wolfe) is batched and
+  fast. On 45 pairs of the step-like measures above, which mix near-empty and full bins,
+  it converged slowly at `reg_m=0.5`. The error against the exact cost was still up to 3.0
+  after 100 iterations and 0.69 after 500, for a median exact cost of 1.4. (In POT 0.9.7,
+  `require_sort=False` also fails with an unbound local variable.)
 
 ### Point clouds under entropic optimal transport: `point_cloud_sinkhorn(reg=1.0, ...)`
 Needs PyTorch (`geolloyd[torch]`). A point is a cloud of m points in Rᵈ with uniform weights,
