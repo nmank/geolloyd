@@ -14,6 +14,7 @@ matrices, flag means of subspaces, or your own. To that end:
 Empty clusters are restarted (or retired), convergence is measured in the geometry's own
 terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
 histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
+histograms on a tree under exact tree-Wasserstein,
 SPD matrices and linear subspaces.
 
 ## Install
@@ -129,6 +130,7 @@ The built-in geometries are documented with their pairs:
 | `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
+| `tree_wasserstein(emb)` | exact W1 under a tree metric (L1 on embedded subtree masses) | coordinate-wise median of the embeddings | exact (centers relaxed, see below) |
 
 `GeoLloyd` records the inertia of every assignment pass in `inertia_history_`. It warns
 once per fit if inertia rises by more than a relative `inertia_rtol` (default `1e-6`),
@@ -271,6 +273,44 @@ GeoLloyd(8, **geometries.wasserstein1(20), batch_size=2048, backend="serial",
 On 20,000 synthetic 20-bin histograms with k = 8, that fit took 0.36 s and 51 iterations,
 run serially. Like any k-medians fit at that size, it needs more than the default
 `max_iter=20`.
+
+### Histograms on a tree under exact 1-Wasserstein: `tree_wasserstein(embedding)`
+Bins sit on the nodes of a weighted tree, for example categories in a hierarchy, and the ground
+cost between two bins is the summed edge weight of the path between them. Under such a tree
+metric exact OT has a closed form (Evans & Matsen 2012; Le et al. 2019):
+`W1(x, c) = Σ_e w_e |x(e) − c(e)|`, with x(e) the mass of the unit-mass histogram x below
+edge e. That is an L1 distance between linear embeddings of the histograms, so it needs no
+solver and costs about as much as a Euclidean distance. A path is a tree, and on a path this
+is `wasserstein1`.
+
+```python
+from geolloyd.geometries import TreeEmbedding, tree_wasserstein
+
+# parents[i]: parent node of node i (-1 for the root); weights[i]: weight of that edge;
+# bins: node of each histogram bin (default: the leaves)
+emb = TreeEmbedding(parents, weights, bins=bins)
+Y = emb(H)                         # H: (n, ..., n_bins) -> Y: (n, ..., n_edges)
+model = GeoLloyd(8, **tree_wasserstein(emb), max_iter=300, batch_size=2048,
+                 backend="threads", n_jobs=16).fit(Y)
+```
+
+- **Fit on the embedding.** `fit` takes `emb(H)`, not `H`. Each slice of the trailing
+  dimensions is one histogram, and the loss sums W1 over the slices, so `H` of shape
+  `(n, T, n_bins)` is a product geometry (for example one histogram per time step).
+- **Mean.** The coordinate-wise median of the members' embeddings. It minimises the summed
+  L1 loss over all of R^E, so the pair is exactly consistent (k-medians) and the inertia
+  check stays on. The median need not be the embedding of a histogram, though, since the
+  subtree masses of a histogram satisfy `x(parent) ≥ Σ x(children)`: centers are a
+  relaxation. `emb.project(center)` returns the histogram whose embedding is closest in L1
+  (one small linear program per slice). Distances between two points are always exact W1.
+- **`emb.cost_matrix()`** gives the tree's ground cost between the bins, for checks against
+  `ot.emd2` or for use with `sinkhorn`.
+- **Speed.** scipy's L1 `cdist` does not use BLAS, but `backend="threads"` runs the
+  batches in parallel, since `cdist` releases the GIL. The benchmark,
+  `bench/new_geometries.py`, uses 100,000 points of 8 histograms on a random 40-node tree
+  (8 × 39 embedded coordinates) with k = 16. There, an iteration took 0.124 s serially and
+  0.054 s with 16 threads, against 0.47 s for Euclidean k-means on the same coordinates.
+  k-medians can need more iterations than k-means, so raise `max_iter`.
 
 ### SPD matrices: `spd_affine_invariant()`, `spd_log_euclidean()`
 Points are symmetric positive definite matrices of shape `(n, d, d)`.
