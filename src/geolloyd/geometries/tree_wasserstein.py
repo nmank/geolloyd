@@ -25,8 +25,8 @@ Distances between two points are exact W1 in every case.
 """
 import numpy as np
 from scipy.optimize import linprog
-from scipy.spatial.distance import cdist
 
+from .._ops import cdist_l1, median
 from .wasserstein1 import _weighted_median
 
 
@@ -137,7 +137,7 @@ class L1Distance:
     def __call__(self, X, centers):
         Xf = np.asarray(X, dtype=np.float64).reshape(len(X), -1)
         Cf = np.asarray(centers, dtype=np.float64).reshape(len(centers), -1)
-        return cdist(Xf, Cf, "cityblock")
+        return cdist_l1(Xf, Cf)
 
     def __repr__(self):
         return "L1Distance()"
@@ -150,7 +150,7 @@ class CoordinateMedian:
         X = np.asarray(X, dtype=np.float64)
         F = X.reshape(len(X), -1)
         if weights is None:
-            m = np.median(F, axis=0)
+            m = median(F)
         else:
             w = np.asarray(weights, dtype=np.float64)
             if w.shape != (len(F),):

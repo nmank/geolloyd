@@ -1,15 +1,16 @@
 """Euclidean geometry: squared Euclidean loss and the arithmetic mean."""
 import numpy as np
 
+from .._ops import cdist_sqeuclidean
+
 
 class SquaredEuclidean:
-    """``‖x − c‖²`` over the flattened trailing dimensions, clipped at 0."""
+    """``‖x − c‖²`` over the flattened trailing dimensions, nonnegative."""
 
     def __call__(self, X, centers):
         Xf = np.asarray(X, dtype=float).reshape(len(X), -1)
         Cf = np.asarray(centers, dtype=float).reshape(len(centers), -1)
-        D = (Xf * Xf).sum(axis=1)[:, None] - 2.0 * Xf @ Cf.T + (Cf * Cf).sum(axis=1)[None, :]
-        return np.maximum(D, 0.0)
+        return cdist_sqeuclidean(Xf, Cf)
 
     def __repr__(self):
         return "SquaredEuclidean()"

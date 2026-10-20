@@ -305,12 +305,14 @@ model = GeoLloyd(8, **tree_wasserstein(emb), max_iter=300, batch_size=2048,
   (one small linear program per slice). Distances between two points are always exact W1.
 - **`emb.cost_matrix()`** gives the tree's ground cost between the bins, for checks against
   `ot.emd2` or for use with `sinkhorn`.
-- **Speed.** scipy's L1 `cdist` does not use BLAS, but `backend="threads"` runs the
-  batches in parallel, since `cdist` releases the GIL. The benchmark,
-  `bench/new_geometries.py`, uses 100,000 points of 8 histograms on a random 40-node tree
-  (8 × 39 embedded coordinates) with k = 16. There, an iteration took 0.124 s serially and
-  0.054 s with 16 threads, against 0.47 s for Euclidean k-means on the same coordinates.
-  k-medians can need more iterations than k-means, so raise `max_iter`.
+- **Speed.** With PyTorch installed, the distance and the median run in PyTorch on the
+  CPU (see [CPU kernels](#cpu-kernels-pytorch-when-installed)). The benchmark,
+  `bench/new_geometries.py`, uses 100,000 points of 8 histograms on a random 40-node tree (8 × 39 embedded
+  coordinates) with k = 16. There, an iteration took 0.042 s serially and 0.040 s with
+  `backend="threads", n_jobs=16`, against 0.124 s and 0.054 s with scipy/numpy only. Each
+  is less than an iteration of Euclidean k-means on the same coordinates (0.21 s, 0.47 s
+  without PyTorch). k-medians can need more iterations than k-means, so raise
+  `max_iter`.
 
 ### SPD matrices: `spd_affine_invariant()`, `spd_log_euclidean()`
 Points are symmetric positive definite matrices of shape `(n, d, d)`.
@@ -394,6 +396,26 @@ Precision and devices:
   there only float32 gains.
 - `import geolloyd` never imports PyTorch. POT imports it whenever it is installed, so
   `sinkhorn()` does too; set `POT_BACKEND_DISABLE_PYTORCH=1` to stop that.
+
+### CPU kernels: PyTorch when installed
+
+The L1 distance (`wasserstein1`, `tree_wasserstein`), the squared Euclidean distance
+(`euclidean`) and the unweighted median (`wasserstein1`, `tree_wasserstein`) use PyTorch's
+CPU kernels when PyTorch is installed, and scipy/numpy otherwise. Inputs and outputs stay
+float64 numpy arrays, and the results do not depend on the path:
+- **L1 and the median** are identical on both paths. `torch.cdist(p=1)` sums the same terms
+  as scipy, and the median is `np.median`'s: `torch.median` for an odd count, and for an
+  even count the midpoint of the two middle values from one sort, since `torch.median`
+  returns the lower one.
+- **Squared Euclidean** is summed directly per pair in PyTorch, while the fallback keeps
+  the BLAS expansion `‖a‖² − 2a·b + ‖b‖²`. The two agree to round-off; the direct sum is
+  the more accurate.
+
+The gain comes from PyTorch's intra-op threads; on one thread its kernels are slower than
+scipy's. In `bench/new_geometries.py` (100,000 points, 8 × 39 coordinates, k = 16), fits were 1.4 to 2.9 times
+faster, with the same labels. PyTorch is imported on first use, so `import geolloyd` still
+does not import it. Set `GEOLLOYD_DISABLE_TORCH=1` to use scipy/numpy anyway. The weighted
+median (used when `mean` gets `weights`) stays in numpy.
 
 ## Parameters and diagnostics
 
