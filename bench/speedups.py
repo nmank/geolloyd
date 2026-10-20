@@ -112,6 +112,8 @@ def problems(cfg):
                geometries.spd_log_euclidean(), True)
         X = data.subspaces(cfg["n"], d=cfg["sub_d"], p=3, k=k)[0]
         yield "subspace_chordal", f"grass-d{cfg['sub_d']}", k, X, geometries.subspace_chordal(), True
+        X = data.histograms(cfg["n"], grid=(20,), k=k)[0]
+        yield "wasserstein1", "bumps-20", k, X, geometries.wasserstein1(20), True
         try:
             import ot  # noqa: F401
         except ImportError:

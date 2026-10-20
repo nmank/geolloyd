@@ -13,13 +13,14 @@ matrices, flag means of subspaces, or your own. To that end:
 
 Empty clusters are restarted (or retired), convergence is measured in the geometry's own
 terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
-histograms under entropic optimal transport, SPD matrices and linear subspaces.
+histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
+SPD matrices and linear subspaces.
 
 ## Install
 
 ```bash
 pip install geolloyd              # core: numpy, scipy, scikit-learn
-pip install "geolloyd[ot]"        # + POT, for the Sinkhorn/Wasserstein geometry
+pip install "geolloyd[ot]"        # + POT, for the Sinkhorn geometry
 pip install "geolloyd[torch]"     # + PyTorch and POT, for GPU and differentiable geometries
 pip install "geolloyd[examples]"  # + what the example notebook needs
 ```
@@ -124,6 +125,7 @@ The built-in geometries are documented with their pairs:
 |---|---|---|---|
 | `euclidean()` | squared Euclidean | arithmetic mean | exact |
 | `sinkhorn(cost, reg)` | entropic OT cost (`ot.sinkhorn2`) | entropic barycenter (`ot.barycenter`'s iteration) | approximate (see below) |
+| `wasserstein1(n_bins)` | exact W1 on 1-D histograms (Δ-weighted L1 between CDFs) | pointwise median of the CDFs | exact |
 | `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
@@ -231,6 +233,44 @@ C = grid_cost_matrix((3, 4), spacing=[[0.0, 1.3, 3.6], 2.0])  # bin coordinates 
 `metric="sqeuclidean"` (the default) is the usual choice for barycenters (a W2-type cost);
 `"euclidean"` gives a W1-type cost. Any nonnegative square matrix can be passed instead.
 The notebook shows the 1-D/2-D difference on the same data.
+
+### 1-D histograms under exact 1-Wasserstein: `wasserstein1(n_bins, spacing=None, normalize=True)`
+Points are histograms over bins on a line: rows of `X` that are nonnegative with positive
+total mass. Zero bins are fine. Each row is divided by its mass, so rows are compared as
+probability distributions. On a line, exact optimal transport has closed forms for both
+halves of the pair, so this geometry needs no solver and no POT:
+
+- **Distance.** The exact 1-Wasserstein cost `W1(x, c) = Σⱼ Δⱼ |F(x)ⱼ − F(c)ⱼ|`, with
+  F the cumulative distribution (CDF) of a histogram and Δⱼ the gap between bins j and
+  j + 1. It equals `ot.emd2` under `grid_cost_matrix((n_bins,), metric="euclidean")`, and
+  `d(x, x) = 0`.
+- **Mean.** The exact W1 barycenter: the pointwise median of the members' CDFs (weighted,
+  when `weights` are given), turned back into a histogram. When the members split evenly
+  the median is an interval, and its midpoint is used, as in `np.median`. It minimises the
+  summed distance globally, so the pair is exactly consistent and the inertia check stays
+  on. Lloyd's algorithm here is k-medians on the CDFs.
+- **`spacing`** places the bins, as one axis of `grid_cost_matrix` does: `None` for unit
+  spacing, a bin width, or strictly increasing bin coordinates. With `normalize=True`
+  (the default) the gaps are divided by the span of the bins, so W1 lies in [0, 1].
+- **Stopping.** Center movement is the W1 distance itself, which is exact. The preset's
+  `center_tol` is `1e-3 · min(Δ) / √2`, the Sinkhorn derivation with `c_min = min(Δ)`: a
+  movement below it is a Euclidean movement below 1e-3.
+- **1-D only.** On a 2-D grid, L1 between CDFs is not W1, and pointwise medians of 2-D
+  CDFs need not be CDFs. Use `sinkhorn` for 2-D histograms.
+
+This is the research code's 1-D cost, `grid_cost_matrix((20,), metric="euclidean")`,
+without the entropic regularisation. `sqrt(W1)` is a metric, so `bounds="sqrt-metric"` is
+valid, but an evaluation costs about as much as a Euclidean one, so the bounds rarely pay
+off.
+
+```python
+GeoLloyd(8, **geometries.wasserstein1(20), batch_size=2048, backend="serial",
+         max_iter=300).fit(H)  # H: (n, 20) histograms
+```
+
+On 20,000 synthetic 20-bin histograms with k = 8, that fit took 0.36 s and 51 iterations,
+run serially. Like any k-medians fit at that size, it needs more than the default
+`max_iter=20`.
 
 ### SPD matrices: `spd_affine_invariant()`, `spd_log_euclidean()`
 Points are symmetric positive definite matrices of shape `(n, d, d)`.

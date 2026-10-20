@@ -71,6 +71,9 @@ def make_problem(geometry, n, k, size, seed):
         X, _ = data.histograms(n, grid=grid, k=k, seed=seed)
         C = grid_cost_matrix(grid)
         return X, geometries.sinkhorn(cost=C, reg=0.1), int(np.prod(grid)), {"cost": C}
+    if geometry == "wasserstein1":
+        X, _ = data.histograms(n, grid=(size,), k=k, seed=seed)
+        return X, geometries.wasserstein1(size), size, {}
     if geometry in ("spd_affine_invariant", "spd_log_euclidean"):
         X, _ = data.spd(n, d=size, k=k, seed=seed)
         return X, getattr(geometries, geometry)(), size, {}
@@ -82,7 +85,8 @@ def make_problem(geometry, n, k, size, seed):
 
 
 def default_size(geometry, cfg):
-    return {"euclidean": 2, "sinkhorn": cfg["bins"], "spd_affine_invariant": cfg["spd_d"],
+    return {"euclidean": 2, "sinkhorn": cfg["bins"], "wasserstein1": cfg["bins"],
+            "spd_affine_invariant": cfg["spd_d"],
             "spd_log_euclidean": cfg["spd_d"],
             "subspace_chordal": (cfg["sub_d"], cfg["sub_p"])}[geometry]
 
@@ -122,8 +126,8 @@ def row(experiment, geometry, method, param, value, repeat, X, k, point_size, re
 def engine_vs_naive(cfg):
     """Primary: the engine against a serial loop over the identical callables."""
     rows = []
-    for geometry in ("euclidean", "sinkhorn", "spd_affine_invariant", "spd_log_euclidean",
-                     "subspace_chordal"):
+    for geometry in ("euclidean", "sinkhorn", "wasserstein1", "spd_affine_invariant",
+                     "spd_log_euclidean", "subspace_chordal"):
         for r in range(cfg["repeats"]):
             X, preset, size, _ = make_problem(geometry, cfg["n_samples"], cfg["n_clusters"],
                                               default_size(geometry, cfg), seed=r)

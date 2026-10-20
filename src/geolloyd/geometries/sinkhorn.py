@@ -351,7 +351,7 @@ class ValidateHistograms:
             raise ValueError(f"X must have shape (n_samples, n_bins); got {X.shape}")
         if X.shape[1] != self.n_bins:
             raise ValueError(
-                f"X has {X.shape[1]} bins but the cost matrix has {self.n_bins}"
+                f"X has {X.shape[1]} bins but the geometry has {self.n_bins}"
             )
         finite = np.isfinite(X).all(axis=1)
         if not finite.all():
@@ -359,7 +359,7 @@ class ValidateHistograms:
             # costs and the fit collapses silently. Refuse it here.
             raise ValueError(
                 f"X contains NaN or infinity in {int((~finite).sum())} of {X.shape[0]} rows; "
-                "entropic OT would propagate them silently into every center."
+                "OT would propagate them silently into every center."
             )
         if (X < 0).any():
             raise ValueError("histograms must be nonnegative")
