@@ -14,8 +14,8 @@ matrices, flag means of subspaces, or your own. To that end:
 Empty clusters are restarted (or retired), convergence is measured in the geometry's own
 terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
 histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
-histograms on a tree under exact tree-Wasserstein,
-SPD matrices and linear subspaces.
+histograms on a tree under exact tree-Wasserstein, point clouds (for example time series
+as `(t, value)` points) under entropic optimal transport, SPD matrices and linear subspaces.
 
 ## Install
 
@@ -131,6 +131,7 @@ The built-in geometries are documented with their pairs:
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
 | `tree_wasserstein(emb)` | exact W1 under a tree metric (L1 on embedded subtree masses) | coordinate-wise median of the embeddings | exact (centers relaxed, see below) |
+| `point_cloud_sinkhorn()` | entropic OT cost between uniform point clouds | free-support entropic barycenter | approximate (see below) |
 
 `GeoLloyd` records the inertia of every assignment pass in `inertia_history_`. It warns
 once per fit if inertia rises by more than a relative `inertia_rtol` (default `1e-6`),
@@ -332,6 +333,61 @@ columns, shape `(n, d, p)`, with the same p for all points.
   side by side (Draper et al. 2014).
 - The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
   metric.
+
+### Point clouds under entropic optimal transport: `point_cloud_sinkhorn(reg=1.0, ...)`
+Needs PyTorch (`geolloyd[torch]`). A point is a cloud of m points in Rᵈ with uniform weights,
+an array of shape `(m, d)`; with shape `(n, ..., m, d)` each point holds several clouds and
+the loss sums over them. The ground cost is the squared Euclidean distance between cloud
+points. Unlike the histogram geometries, the support is free: every cloud has its own
+locations.
+
+A time series fits as the cloud of its `(α t, x_t)` points. α sets what one step in time
+costs against a unit change in value. As α grows, OT can only match equal times and the loss
+tends to the Euclidean `Σ_t ‖x_t − c_t‖² / m`; as α shrinks, time is ignored, and two series
+that visit the same values in another order become close.
+
+```python
+from geolloyd.geometries import point_cloud_sinkhorn
+
+t = alpha * np.arange(T)
+X = np.concatenate([np.broadcast_to(t[None, :, None], (n, T, 1)), values], axis=-1)  # (n, T, 1 + d)
+model = GeoLloyd(8, **point_cloud_sinkhorn(reg=1.0), batch_size=4096,
+                 backend="serial").fit(X)
+```
+
+- **Distance.** The transport cost `<P, C>` of the entropic plan, from log-domain Sinkhorn,
+  with all (point, center, cloud) problems of a batch solved together. As with `sinkhorn`, it
+  is the transport cost, not the regularised objective, and `d(x, x) > 0` by an amount that
+  shrinks with `reg`.
+- **ε-scaling.** Before iterating at `reg`, the potentials are iterated at regularisations
+  halving from the largest cost down to `reg`, ten steps each (`eps_scaling=(0.5, 10)`).
+  This leaves the fixed point unchanged. In `bench/new_geometries.py`, on 2,000 pairs of 10-point clouds in
+  8 dimensions (costs up to 700) with `reg=1`, it brought the transport cost within 0.3%
+  of its converged value after 20 iterations, against 29% without. The cost converges much
+  faster than the worst
+  marginal, so the defaults (`num_iter=100`, `stop_thr=1e-3`) favour speed. A call with
+  solves still open at `num_iter` warns once, naming how many; `n_unconverged_` counts those
+  calls, not the solves.
+- **Mean.** The free-support entropic barycenter with m support points (Cuturi & Doucet
+  2014, Algorithm 2): `Y ← Σ_i w_i m P_i X_i`, with P_i the plan from Y to member i. It
+  starts from the previous center, so the `bary_iter=5` steps per call accumulate over the
+  fit. On 4,000 members, 20 steps per call took 4.8 s and 5 took 1.2 s. The pair is
+  consistent only approximately, so the preset turns the inertia
+  check off.
+- **Stopping.** Center movement is the *exact* squared 2-Wasserstein distance. Between two
+  uniform clouds of equal size the optimal plan is a permutation, so this is one
+  `scipy.optimize.linear_sum_assignment` per cloud.
+- **Scale and precision.** `reg` is in the units of the squared cost: scale the coordinates
+  rather than `reg`, and keep it well below the cost differences that matter. In float32
+  (the default), round-off grows with the ratio of the largest cost to the cost
+  differences that matter. For time series, `(α T)²` can swamp the value costs. In `bench/new_geometries.py`,
+  10 steps of 4 standard-normal values were tested. Against float64, the float32
+  distances were off by 1e-6 (relative) at `(α T)² = 1e2`, 3e-4 at 1e6 and 2e-2 at 1e8.
+  Use float64 when α must be large.
+- **Speed.** On the CPU in float32, a fit of 5,000 clouds of 10 points in 4 dimensions with
+  k = 8 took 79 s (33 iterations), much longer than Euclidean k-means on the same data. A
+  GPU is the intended setting. `chunk` bounds how many cloud pairs are solved at once
+  (memory: about `6 · chunk · m²` floats).
 
 ## PyTorch: GPUs and gradients
 
