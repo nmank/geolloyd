@@ -21,8 +21,8 @@ This holds on a line only. On a 2-D grid L1 between CDFs is not W1, and pointwis
 of 2-D CDFs need not be CDFs; use :func:`geolloyd.geometries.sinkhorn` there.
 """
 import numpy as np
-from scipy.spatial.distance import cdist
 
+from .._ops import cdist_l1, median
 from .cost import _axis_coords
 from .sinkhorn import ValidateHistograms
 
@@ -64,7 +64,7 @@ class Wasserstein1Distance:
 
     def __call__(self, X, centers):
         # Δ > 0, so Σ_j Δ_j |a_j − b_j| is the L1 distance between Δa and Δb.
-        return cdist(_cdfs(X) * self.delta, _cdfs(centers) * self.delta, "cityblock")
+        return cdist_l1(_cdfs(X) * self.delta, _cdfs(centers) * self.delta)
 
     def __repr__(self):
         return f"Wasserstein1Distance(n_bins={self.delta.size + 1})"
@@ -80,7 +80,7 @@ class Wasserstein1Barycenter:
     def __call__(self, X, weights=None, init=None):
         F = _cdfs(X)
         if weights is None:
-            G = np.median(F, axis=0)
+            G = median(F)
         else:
             w = np.asarray(weights, dtype=np.float64)
             if w.shape != (len(F),):

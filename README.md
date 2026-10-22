@@ -14,7 +14,9 @@ matrices, flag means of subspaces, or your own. To that end:
 Empty clusters are restarted (or retired), convergence is measured in the geometry's own
 terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
 histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
-SPD matrices and linear subspaces.
+histograms on a tree under exact tree-Wasserstein, nonnegative measures of any mass under
+unbalanced entropic optimal transport, point clouds (for example time series as `(t, value)`
+points) under entropic optimal transport, SPD matrices and linear subspaces.
 
 ## Install
 
@@ -129,6 +131,9 @@ The built-in geometries are documented with their pairs:
 | `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
+| `tree_wasserstein(emb)` | exact W1 under a tree metric (L1 on embedded subtree masses) | coordinate-wise median of the embeddings | exact (centers relaxed, see below) |
+| `unbalanced_sinkhorn(cost)` | unbalanced OT cost (KL marginal penalties) at the entropic plan | unbalanced entropic barycenter | approximate (see below) |
+| `point_cloud_sinkhorn()` | entropic OT cost between uniform point clouds | free-support entropic barycenter | approximate (see below) |
 
 `GeoLloyd` records the inertia of every assignment pass in `inertia_history_`. It warns
 once per fit if inertia rises by more than a relative `inertia_rtol` (default `1e-6`),
@@ -272,6 +277,46 @@ On 20,000 synthetic 20-bin histograms with k = 8, that fit took 0.36 s and 51 it
 run serially. Like any k-medians fit at that size, it needs more than the default
 `max_iter=20`.
 
+### Histograms on a tree under exact 1-Wasserstein: `tree_wasserstein(embedding)`
+Bins sit on the nodes of a weighted tree, for example categories in a hierarchy, and the ground
+cost between two bins is the summed edge weight of the path between them. Under such a tree
+metric exact OT has a closed form (Evans & Matsen 2012; Le et al. 2019):
+`W1(x, c) = Σ_e w_e |x(e) − c(e)|`, with x(e) the mass of the unit-mass histogram x below
+edge e. That is an L1 distance between linear embeddings of the histograms, so it needs no
+solver and costs about as much as a Euclidean distance. A path is a tree, and on a path this
+is `wasserstein1`.
+
+```python
+from geolloyd.geometries import TreeEmbedding, tree_wasserstein
+
+# parents[i]: parent node of node i (-1 for the root); weights[i]: weight of that edge;
+# bins: node of each histogram bin (default: the leaves)
+emb = TreeEmbedding(parents, weights, bins=bins)
+Y = emb(H)                         # H: (n, ..., n_bins) -> Y: (n, ..., n_edges)
+model = GeoLloyd(8, **tree_wasserstein(emb), max_iter=300, batch_size=2048,
+                 backend="threads", n_jobs=16).fit(Y)
+```
+
+- **Fit on the embedding.** `fit` takes `emb(H)`, not `H`. Each slice of the trailing
+  dimensions is one histogram, and the loss sums W1 over the slices, so `H` of shape
+  `(n, T, n_bins)` is a product geometry (for example one histogram per time step).
+- **Mean.** The coordinate-wise median of the members' embeddings. It minimises the summed
+  L1 loss over all of R^E, so the pair is exactly consistent (k-medians) and the inertia
+  check stays on. The median need not be the embedding of a histogram, though, since the
+  subtree masses of a histogram satisfy `x(parent) ≥ Σ x(children)`: centers are a
+  relaxation. `emb.project(center)` returns the histogram whose embedding is closest in L1
+  (one small linear program per slice). Distances between two points are always exact W1.
+- **`emb.cost_matrix()`** gives the tree's ground cost between the bins, for checks against
+  `ot.emd2` or for use with `sinkhorn`.
+- **Speed.** With PyTorch installed, the distance and the median run in PyTorch on the
+  CPU (see [CPU kernels](#cpu-kernels-pytorch-when-installed)). The benchmark,
+  `bench/new_geometries.py`, uses 100,000 points of 8 histograms on a random 40-node tree (8 × 39 embedded
+  coordinates) with k = 16. There, an iteration took 0.042 s serially and 0.040 s with
+  `backend="threads", n_jobs=16`, against 0.124 s and 0.054 s with scipy/numpy only. Each
+  is less than an iteration of Euclidean k-means on the same coordinates (0.21 s, 0.47 s
+  without PyTorch). k-medians can need more iterations than k-means, so raise
+  `max_iter`.
+
 ### SPD matrices: `spd_affine_invariant()`, `spd_log_euclidean()`
 Points are symmetric positive definite matrices of shape `(n, d, d)`.
 - **`spd_affine_invariant(max_iter=50, tol=1e-8)`** uses the squared affine-invariant
@@ -290,6 +335,108 @@ columns, shape `(n, d, p)`, with the same p for all points.
   side by side (Draper et al. 2014).
 - The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
   metric.
+
+### Measures of any mass under unbalanced OT: `unbalanced_sinkhorn(cost, reg=0.05, reg_m=1.0)`
+Needs PyTorch (`geolloyd[torch]`). Points are nonnegative measures on n fixed bins, of any
+total mass and with zero bins allowed, shape `(n_bins,)`. With shape `(n, ..., n_bins)`
+each point holds several measures and the loss sums over them, for example one measure
+over time per variable of a multivariate series. All bins share one ground `cost`. Mass need not be conserved:
+creating or destroying it costs `reg_m` times a generalised KL divergence on each marginal
+(Chizat et al. 2018). This is the problem POT solves in
+`ot.unbalanced.sinkhorn_unbalanced`.
+
+```python
+from geolloyd.geometries import unbalanced_sinkhorn
+from geolloyd.geometries.cost import grid_cost_matrix
+
+C = grid_cost_matrix((T,), metric="euclidean", normalize=False)   # |t - t'| in steps
+model = GeoLloyd(8, **unbalanced_sinkhorn(C, reg=0.1, reg_m=2.0), batch_size=1024,
+                 backend="serial").fit(X)                         # X: (n, S, T) masses
+```
+
+- **Distance.** The unregularised unbalanced cost
+  `<P, C> + reg_m KL(P1 | a) + reg_m KL(Pᵀ1 | b)` at the plan P of the entropic problem
+  (POT's `reg_type="entropy"`). It is POT's `total_cost` without the entropy term, so it
+  tends to the exact unbalanced cost as `reg` shrinks. All (point, center, measure)
+  problems of a batch are solved together, in the log domain, so empty bins and empty
+  measures are safe. The tests check it against `ot.unbalanced.sinkhorn_unbalanced` and, at
+  small `reg`, against the exact `ot.unbalanced.lbfgsb_unbalanced`.
+- **Mean.** POT's `barycenter_unbalanced_sinkhorn` (fixed support), in the log domain and
+  vectorised over the measures. It matches `ot.unbalanced.barycenter_unbalanced` in the
+  tests. The pair is consistent only approximately, so the preset turns the inertia check
+  off. Center movement is the L1 change of the bins: the entropic distance never reaches
+  zero, so no tolerance on it could be met.
+- **`reg_m`.** Destroying mass m and recreating it elsewhere costs at most about
+  `2 reg_m m`, while moving it costs `m · cost`. Mass is therefore moved only across costs
+  below about `2 reg_m`. On a time axis in unit steps, `reg_m` is roughly the largest shift
+  still treated as "the same, earlier or later". Large values approach balanced OT
+  (between measures of equal mass), but slow convergence: the scaling exponent
+  `reg_m / (reg_m + reg)` tends to 1.
+- **Speed.** In `bench/new_geometries.py`, on the CPU in float64 with `reg=0.1`, the points carry 20 step-like
+  measures of 10 bins each. Distances from 1,024 such points to 16 centers took 16 s. A
+  GPU (`device="cuda"`) is the intended setting. Fits slow down as `reg_m` grows. On
+  2,000 points of 10 such measures with k = 8, a fit took 85 s at `reg_m=0.5` (72
+  iterations) and 210 s at `reg_m=4` (27 iterations).
+- **Why not `ot.unbalanced.uot_1d`.** POT's exact 1-D solver (Frank–Wolfe) is batched and
+  fast. On 45 pairs of the step-like measures above, which mix near-empty and full bins,
+  it converged slowly at `reg_m=0.5`. The error against the exact cost was still up to 3.0
+  after 100 iterations and 0.69 after 500, for a median exact cost of 1.4. (In POT 0.9.7,
+  `require_sort=False` also fails with an unbound local variable.)
+
+### Point clouds under entropic optimal transport: `point_cloud_sinkhorn(reg=1.0, ...)`
+Needs PyTorch (`geolloyd[torch]`). A point is a cloud of m points in Rᵈ with uniform weights,
+an array of shape `(m, d)`; with shape `(n, ..., m, d)` each point holds several clouds and
+the loss sums over them. The ground cost is the squared Euclidean distance between cloud
+points. Unlike the histogram geometries, the support is free: every cloud has its own
+locations.
+
+A time series fits as the cloud of its `(α t, x_t)` points. α sets what one step in time
+costs against a unit change in value. As α grows, OT can only match equal times and the loss
+tends to the Euclidean `Σ_t ‖x_t − c_t‖² / m`; as α shrinks, time is ignored, and two series
+that visit the same values in another order become close.
+
+```python
+from geolloyd.geometries import point_cloud_sinkhorn
+
+t = alpha * np.arange(T)
+X = np.concatenate([np.broadcast_to(t[None, :, None], (n, T, 1)), values], axis=-1)  # (n, T, 1 + d)
+model = GeoLloyd(8, **point_cloud_sinkhorn(reg=1.0), batch_size=4096,
+                 backend="serial").fit(X)
+```
+
+- **Distance.** The transport cost `<P, C>` of the entropic plan, from log-domain Sinkhorn,
+  with all (point, center, cloud) problems of a batch solved together. As with `sinkhorn`, it
+  is the transport cost, not the regularised objective, and `d(x, x) > 0` by an amount that
+  shrinks with `reg`.
+- **ε-scaling.** Before iterating at `reg`, the potentials are iterated at regularisations
+  halving from the largest cost down to `reg`, ten steps each (`eps_scaling=(0.5, 10)`).
+  This leaves the fixed point unchanged. In `bench/new_geometries.py`, on 2,000 pairs of 10-point clouds in
+  8 dimensions (costs up to 700) with `reg=1`, it brought the transport cost within 0.3%
+  of its converged value after 20 iterations, against 29% without. The cost converges much
+  faster than the worst
+  marginal, so the defaults (`num_iter=100`, `stop_thr=1e-3`) favour speed. A call with
+  solves still open at `num_iter` warns once, naming how many; `n_unconverged_` counts those
+  calls, not the solves.
+- **Mean.** The free-support entropic barycenter with m support points (Cuturi & Doucet
+  2014, Algorithm 2): `Y ← Σ_i w_i m P_i X_i`, with P_i the plan from Y to member i. It
+  starts from the previous center, so the `bary_iter=5` steps per call accumulate over the
+  fit. On 4,000 members, 20 steps per call took 4.8 s and 5 took 1.2 s. The pair is
+  consistent only approximately, so the preset turns the inertia
+  check off.
+- **Stopping.** Center movement is the *exact* squared 2-Wasserstein distance. Between two
+  uniform clouds of equal size the optimal plan is a permutation, so this is one
+  `scipy.optimize.linear_sum_assignment` per cloud.
+- **Scale and precision.** `reg` is in the units of the squared cost: scale the coordinates
+  rather than `reg`, and keep it well below the cost differences that matter. In float32
+  (the default), round-off grows with the ratio of the largest cost to the cost
+  differences that matter. For time series, `(α T)²` can swamp the value costs. In `bench/new_geometries.py`,
+  10 steps of 4 standard-normal values were tested. Against float64, the float32
+  distances were off by 1e-6 (relative) at `(α T)² = 1e2`, 3e-4 at 1e6 and 2e-2 at 1e8.
+  Use float64 when α must be large.
+- **Speed.** On the CPU in float32, a fit of 5,000 clouds of 10 points in 4 dimensions with
+  k = 8 took 79 s (33 iterations), much longer than Euclidean k-means on the same data. A
+  GPU is the intended setting. `chunk` bounds how many cloud pairs are solved at once
+  (memory: about `6 · chunk · m²` floats).
 
 ## PyTorch: GPUs and gradients
 
@@ -354,6 +501,26 @@ Precision and devices:
   there only float32 gains.
 - `import geolloyd` never imports PyTorch. POT imports it whenever it is installed, so
   `sinkhorn()` does too; set `POT_BACKEND_DISABLE_PYTORCH=1` to stop that.
+
+### CPU kernels: PyTorch when installed
+
+The L1 distance (`wasserstein1`, `tree_wasserstein`), the squared Euclidean distance
+(`euclidean`) and the unweighted median (`wasserstein1`, `tree_wasserstein`) use PyTorch's
+CPU kernels when PyTorch is installed, and scipy/numpy otherwise. Inputs and outputs stay
+float64 numpy arrays, and the results do not depend on the path:
+- **L1 and the median** are identical on both paths. `torch.cdist(p=1)` sums the same terms
+  as scipy, and the median is `np.median`'s: `torch.median` for an odd count, and for an
+  even count the midpoint of the two middle values from one sort, since `torch.median`
+  returns the lower one.
+- **Squared Euclidean** is summed directly per pair in PyTorch, while the fallback keeps
+  the BLAS expansion `‖a‖² − 2a·b + ‖b‖²`. The two agree to round-off; the direct sum is
+  the more accurate.
+
+The gain comes from PyTorch's intra-op threads; on one thread its kernels are slower than
+scipy's. In `bench/new_geometries.py` (100,000 points, 8 × 39 coordinates, k = 16), fits were 1.4 to 2.9 times
+faster, with the same labels. PyTorch is imported on first use, so `import geolloyd` still
+does not import it. Set `GEOLLOYD_DISABLE_TORCH=1` to use scipy/numpy anyway. The weighted
+median (used when `mean` gets `weights`) stays in numpy.
 
 ## Parameters and diagnostics
 
