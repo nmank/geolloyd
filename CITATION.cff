@@ -9,7 +9,7 @@ authors:
   - family-names: Gominski
     given-names: Dimitri
 version: 0.1.0
-# date-released: YYYY-MM-DD  (set on the day v0.1.0 is tagged)
+date-released: 2026-12-11
 repository-code: "https://github.com/nmank/geolloyd"
 license: MIT
 keywords:
