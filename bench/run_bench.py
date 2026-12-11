@@ -1,6 +1,6 @@
 """Run the geolloyd benchmarks and write CSVs to bench/results/.
 
-    python bench/run_bench.py            # the full sweeps (slow; see RELEASE_PLAN_GENERAL §6)
+    python bench/run_bench.py            # the full sweeps (slow)
     python bench/run_bench.py --smoke    # every code path at toy sizes, in well under a minute
 
 Each experiment writes ``bench/results/<tag>_<experiment>.csv`` with one row per

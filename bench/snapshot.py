@@ -45,7 +45,7 @@ import data  # noqa: E402
 
 from geolloyd import ConvergenceWarning, GeoLloyd, geometries  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "paper1_sinkhorn.npz"
+FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "sinkhorn_reference.npz"
 FIT_FIELDS = ("labels_", "cluster_centers_", "inertia_", "inertia_history_",
               "center_shift_history_", "n_iter_", "converged_", "n_reseeds_",
               "n_retired_clusters_", "cluster_sizes_", "n_distance_solves_", "n_mean_solves_",

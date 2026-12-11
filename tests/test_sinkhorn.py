@@ -1,7 +1,9 @@
-"""Sinkhorn geometry: the research regression fixture and the lifted research tests.
+"""Sinkhorn geometry: a frozen reference fit, the solvers' edge cases, and fits.
 
-The fixture (tests/fixtures/paper1_sinkhorn.npz) comes from the research ``Wasserstein``
-class at Nathan's fix commit on ``paper1``; see docs/planning/fixtures/make_fixtures.py.
+``tests/fixtures/sinkhorn_reference.npz`` holds frozen reference outputs of the
+``sinkhorn()`` preset on three cases on 20-bin histograms (``X``, cost ``C``): (a) full
+updates, (b) ``mean_subsample=10``, (c) a forced reseed. The ``setting_*`` arrays record
+the engine settings and the ``version_*`` arrays the library versions it was made with.
 """
 import inspect
 import warnings
@@ -26,7 +28,7 @@ from geolloyd.geometries.sinkhorn import (  # noqa: E402
     _solver_warnings,
 )
 
-FIXTURE = Path(__file__).parent / "fixtures" / "paper1_sinkhorn.npz"
+FIXTURE = Path(__file__).parent / "fixtures" / "sinkhorn_reference.npz"
 TOY_COST = grid_cost_matrix((6, 7), metric="euclidean")
 
 
@@ -38,13 +40,13 @@ def fixture():
         return {k: f[k] for k in f.files}
 
 
-def test_default_research_cost_is_a_grid_cost(fixture):
+def test_reference_cost_is_a_grid_cost(fixture):
     assert np.array_equal(grid_cost_matrix((20,), metric="euclidean"), fixture["C"])
 
 
 @pytest.mark.parametrize("reuse", [False, True])
 @pytest.mark.parametrize("case", ["a", "b", "c"])
-def test_reproduces_research_fit(fixture, case, reuse):
+def test_reproduces_reference_fit(fixture, case, reuse):
     """(a) full updates, (b) mean_subsample=10, (c) a forced reseed.
 
     Sinkhorn solver round-off can differ in the last bits across platforms even when the
@@ -92,8 +94,7 @@ def test_reproduces_research_fit(fixture, case, reuse):
         assert model.n_reseeds_ > 0
 
 
-# --------------------------------------------------------------------------- lifted tests
-# From the research tests/run_tests.py (paper1), on the same toy data.
+# --------------------------------------------------------------------------- toy fits
 
 def _toy_histograms(n_per=30, seed=0):
     """Three well-separated unit-mass blobs on the 6x7 grid."""
