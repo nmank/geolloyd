@@ -1,6 +1,19 @@
-# geolloyd
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/nmank/geolloyd/main/docs/figures/logo.svg" alt="geolloyd" height="90">
+</h1>
 
-**k-means for any geometry that has a distance and a mean.**
+<p align="center"><b>k-means for any geometry that has a distance and a mean.</b></p>
+
+<p align="center">
+  <a href="https://pypi.org/project/geolloyd/"><img alt="PyPI" src="https://img.shields.io/pypi/v/geolloyd"></a>
+  <a href="https://pypi.org/project/geolloyd/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/geolloyd"></a>
+  <a href="https://github.com/nmank/geolloyd/actions/workflows/test.yml"><img alt="tests" src="https://github.com/nmank/geolloyd/actions/workflows/test.yml/badge.svg"></a>
+  <a href="https://github.com/nmank/geolloyd/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/nmank/geolloyd/main/docs/figures/hero.svg" alt="One Lloyd loop over four geometries: vectors, histograms under optimal transport, covariance matrices and subspaces, plus spherical k-means converging on the sphere" width="100%">
+</p>
 
 `geolloyd` provides `GeoLloyd`, a scikit-learn-compatible implementation of Lloyd's
 k-means algorithm where you supply the geometry: a `distance` that scores points against
@@ -16,7 +29,14 @@ terms, and every fit records diagnostics. Ready-made geometries cover Euclidean 
 histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
 histograms on a tree under exact tree-Wasserstein, nonnegative measures of any mass under
 unbalanced entropic optimal transport, point clouds (for example time series as `(t, value)`
-points) under entropic optimal transport, SPD matrices and linear subspaces.
+points) under entropic optimal transport, SPD matrices, linear subspaces and unit vectors on
+the sphere.
+
+Two uses motivated it. In interpretability work, features and embeddings are directions
+compared by cosine similarity, and the sphere presets cluster them as such, chordally or
+along great circles. In climate science, cloud regimes are found by clustering joint
+histograms of cloud-top pressure and optical depth, and the `sinkhorn` and `wasserstein1`
+presets compare those histograms by how far mass has to move between bins, not bin by bin.
 
 ## Install
 
@@ -131,6 +151,8 @@ The built-in geometries are documented with their pairs:
 | `spd_affine_invariant()` | squared affine-invariant distance | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `spd_log_euclidean()` | squared log-Euclidean distance | `expm(mean(logm(X)))` | exact |
 | `subspace_chordal()` | squared chordal distance `p − ‖XᵀC‖²_F` | flag mean | exact for fixed dimension p |
+| `sphere_chordal()` | squared chordal distance `2(1 − ⟨x, c⟩)` | normalised mean | exact |
+| `sphere_geodesic()` | squared arc length `arccos(⟨x, c⟩)²` | Karcher mean (fixed-point iteration) | exact, up to the iteration's tolerance |
 | `tree_wasserstein(emb)` | exact W1 under a tree metric (L1 on embedded subtree masses) | coordinate-wise median of the embeddings | exact (centers relaxed, see below) |
 | `unbalanced_sinkhorn(cost)` | unbalanced OT cost (KL marginal penalties) at the entropic plan | unbalanced entropic barycenter | approximate (see below) |
 | `point_cloud_sinkhorn()` | entropic OT cost between uniform point clouds | free-support entropic barycenter | approximate (see below) |
@@ -335,6 +357,29 @@ columns, shape `(n, d, p)`, with the same p for all points.
   side by side (Draper et al. 2014).
 - The preset sets `bounds="sqrt-metric"`: the root of the loss, `‖XXᵀ − CCᵀ‖_F / √2`, is a
   metric.
+
+### Spheres: `sphere_geodesic()`, `sphere_chordal()`
+Points are unit vectors in Rᵈ, shape `(n, d)` with d ≥ 2: normalised embeddings, text
+vectors, directions, interpretability features compared by cosine similarity. The
+validator asks for unit-norm rows; normalise with
+`X = X / np.linalg.norm(X, axis=1, keepdims=True)`.
+- **`sphere_chordal()`** is spherical k-means (Dhillon & Modha 2001). The loss is the
+  squared chordal distance `2(1 − ⟨x, c⟩) = ‖x − c‖²`, one matrix product per batch, and
+  the mean is the members' mean rescaled to unit length, in closed form. It raises an
+  error if the members cancel out (antipodal points), where no direction is defined.
+- **`sphere_geodesic(max_iter=50, tol=1e-8)`** is the intrinsic, Riemannian version.
+  The loss is the squared great-circle distance, and the mean is the Karcher mean,
+  computed by a fixed-point iteration warm-started from the previous center. It is unique
+  when a cluster lies in an open hemisphere (Karcher 1977; Afsari 2011).
+- Chordal is closed form and fast. Geodesic measures along the sphere and needs an
+  iterative mean. The two agree when clusters are tight, since `2(1 − cos θ) ≈ θ²` for
+  small angles θ.
+- Both presets set `bounds="sqrt-metric"`: chordal distance and arc length are metrics.
+
+```python
+X = X / np.linalg.norm(X, axis=1, keepdims=True)
+model = GeoLloyd(10, **geometries.sphere_chordal(), random_state=0).fit(X)
+```
 
 ### Measures of any mass under unbalanced OT: `unbalanced_sinkhorn(cost, reg=0.05, reg_m=1.0)`
 Needs PyTorch (`geolloyd[torch]`). Points are nonnegative measures on n fixed bins, of any
@@ -606,24 +651,31 @@ The idea of k-means with a pluggable distance and centroid is not new.
 - **[flexclust](https://cran.r-project.org/package=flexclust)** (R; Leisch 2006) takes
   arbitrary distance and centroid functions in its k-centroids framework. geolloyd's design
   follows it. Use flexclust if you work in R.
-- **[pyRiemann](https://pyriemann.readthedocs.io)** `Kmeans` clusters SPD/HPD matrices and
-  accepts a user-supplied mean and distance for them. Use it for SPD data within its
-  ecosystem. Its `n_jobs` parallelises restarts rather than the assignment and update
-  steps.
+- **[pyRiemann](https://pyriemann.readthedocs.io)** `Kmeans` clusters SPD/HPD matrices,
+  and its `metric` parameter also takes a `{"mean": ..., "distance": ...}` dict, so a
+  user-supplied pair works for matrices. Use it for SPD data within its ecosystem. Its
+  `n_jobs` parallelises restarts rather than the assignment and update steps.
 - **[geomstats](https://geomstats.github.io)** `RiemannianKMeans` works on any geomstats
-  manifold with its Fréchet mean. Use it when your space is a geomstats manifold. Note that
-  its Grassmannian uses the geodesic distance, not the chordal/flag pair here.
+  manifold, the hypersphere included, with its Fréchet mean. Use it when your space is a
+  geomstats manifold. Note that its Grassmannian uses the geodesic distance, not the
+  chordal/flag pair here.
 - **[tslearn](https://tslearn.readthedocs.io)** `TimeSeriesKMeans` covers time series with
   Euclidean, DTW and soft-DTW metrics and their matched barycenters.
-- **[POT](https://pythonot.github.io)** (Flamary et al. 2021) provides the Sinkhorn and
-  barycenter solvers the `sinkhorn` geometry calls. It doesn't cluster collections of
-  histograms itself.
+- **[POT](https://pythonot.github.io)** (Flamary et al. 2021) provides the optimal
+  transport solvers and barycenters, exact, entropic and unbalanced, that the `sinkhorn`
+  geometry calls. It doesn't cluster collections of histograms itself.
 - **[OTT-JAX](https://github.com/ott-jax/ott)** (Cuturi et al. 2022) offers JAX Sinkhorn
   solvers and batched fixed-support barycenters, which can run on accelerators. Its
   `k_means` is Euclidean, but a Wasserstein k-means loop can be built on its barycenter
   solver if you want GPU or TPU execution.
 - **[flexcluster](https://pypi.org/project/flexcluster/)** (PyPI, unmaintained) also takes
   a dissimilarity function and a centroid function.
+
+What geolloyd adds is the engine around a pair. It takes any consistent pair you supply,
+for any shape of point. It runs the assignment in batches across processes or threads,
+prunes it with triangle-inequality bounds, skips updates whose members did not change and
+warm-starts iterative means. It ships optimal-transport presets (entropic, unbalanced,
+exact 1-D and tree Wasserstein, point clouds) and runs them on GPUs through PyTorch.
 
 ## Limitations
 
@@ -635,7 +687,9 @@ The idea of k-means with a pluggable distance and centroid is not new.
 - **Process start-up.** `backend="processes"` spawns its workers at the start of each
   `fit`, `predict` and `transform`. For small problems this costs more than it saves, so
   serial or threads may be the better choice.
-- **CPU only.** There is no GPU support.
+- **GPU support covers the PyTorch geometries only.** `sinkhorn_torch`,
+  `unbalanced_sinkhorn`, `point_cloud_sinkhorn` and `torch_geometry` wrappers run on a
+  GPU. The other presets are numpy and run on the CPU.
 - **Entropic blur.** Large `reg` blurs Sinkhorn barycenters and makes the distance
   positive between identical histograms.
 - **Convergence is measured on center movement,** not on the objective.
@@ -656,15 +710,26 @@ The idea of k-means with a pluggable distance and centroid is not new.
 - V. Arsigny, P. Fillard, X. Pennec, N. Ayache. Geometric means in a novel vector space
   structure on symmetric positive-definite matrices. *SIAM J. Matrix Anal. Appl.* 29(1),
   2007.
+- B. Afsari. Riemannian Lp center of mass: existence, uniqueness, and convexity. *Proc.
+  Amer. Math. Soc.* 139(2), 2011.
+- I. S. Dhillon, D. S. Modha. Concept decompositions for large sparse text data using
+  clustering. *Machine Learning* 42(1–2), 2001.
 - B. Draper, M. Kirby, J. Marks, T. Marrinan, C. Peterson. A flag representation for
   finite collections of subspaces of mixed dimensions. *Linear Algebra Appl.* 451, 2014.
 - R. Flamary et al. POT: Python Optimal Transport. *JMLR* 22(78), 2021.
+- H. Karcher. Riemannian center of mass and mollifier smoothing. *Comm. Pure Appl. Math.*
+  30(5), 1977.
 - F. Leisch. A toolbox for K-centroids cluster analysis. *Comput. Stat. Data Anal.* 51(2),
   2006.
 - X. Pennec, P. Fillard, N. Ayache. A Riemannian framework for tensor computing. *IJCV*
   66(1), 2006.
 - Y. Zhuang, X. Chen, Y. Yang. Wasserstein K-means for clustering probability
   distributions. *NeurIPS* 2022.
+
+## Contributing
+
+New geometries are welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) says what one needs: a
+consistent pair, a validator, tests and a row in the tables above.
 
 ## Citing
 
