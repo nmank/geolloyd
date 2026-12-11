@@ -715,6 +715,13 @@ exact 1-D and tree Wasserstein, point clouds) and runs them on GPUs through PyTo
 New geometries are welcome. [`CONTRIBUTING.md`](CONTRIBUTING.md) says what one needs: a
 consistent pair, a validator, tests and a row in the tables above.
 
+## Acknowledgements
+
+Parts of geolloyd were written with AI coding assistants: GitHub Copilot's coding agent
+and Claude (Anthropic) through Claude Code. Their commits carry their names or a
+co-author line. They are acknowledged here rather than listed as authors in
+`CITATION.cff`, since authors take responsibility for the work.
+
 ## Citing
 
 If you use geolloyd, please cite it using [`CITATION.cff`](CITATION.cff) (GitHub's "Cite

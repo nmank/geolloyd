@@ -8,6 +8,7 @@ anything larger than a small fix, so we can agree on the approach before you wri
 Contributors of substantive code, such as a new geometry or solver, are added to the
 authors in `CITATION.cff`, which is what GitHub's "Cite this repository" button uses.
 The maintainer decides what counts as substantive.
+AI coding assistants are acknowledged in the README, not listed as authors.
 
 ## Development setup
 
