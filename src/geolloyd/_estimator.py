@@ -1,11 +1,10 @@
 """The Lloyd engine.
 
-Ported from the research ``Wasserstein._run_kmeans_parallel``
-(docs/planning/wasserstein.py), with the Sinkhorn calls replaced by the user's
-``distance`` and ``mean``. What is kept: batched parallel assignment, parallel
-per-cluster updates, member subsampling with the per-(seed, iteration, cluster) RNG,
-worst-fit reseeding of empty clusters with a per-cluster budget, patience-based
-convergence, and the final relabel against the returned centers.
+Ported from an earlier Wasserstein k-means research implementation, with its Sinkhorn
+calls replaced by the user's ``distance`` and ``mean``. What is kept: batched parallel
+assignment, parallel per-cluster updates, member subsampling with the per-(seed,
+iteration, cluster) RNG, worst-fit reseeding of empty clusters with a per-cluster budget,
+patience-based convergence, and the final relabel against the returned centers.
 """
 import numbers
 import time

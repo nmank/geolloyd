@@ -26,6 +26,16 @@ def _subspaces(rng, n, d=5, p=2):
     return Q
 
 
+def _directions(rng, n, d=3):
+    """Unit vectors around a pole, so every sample lies in one hemisphere."""
+    X = rng.normal(size=(n, d)) * 0.4 + np.eye(d)[-1]
+    return X / np.linalg.norm(X, axis=1, keepdims=True)
+
+
+def _renormalised(M, E):
+    return (M + E) / np.linalg.norm(M + E)
+
+
 def _histograms(rng, n, bins=8):
     H = rng.random((n, bins)) + 0.05
     return H / H.sum(axis=1, keepdims=True)
@@ -47,6 +57,8 @@ CASES = {
                           lambda M, E: expm(logm(M) + 0.5 * (E + E.T)), 1e-8),
     "subspace_chordal": (geometries.subspace_chordal, _subspaces,
                          lambda M, E: np.linalg.qr(M + E)[0], 1e-9),
+    "sphere_chordal": (geometries.sphere_chordal, _directions, _renormalised, 1e-12),
+    "sphere_geodesic": (geometries.sphere_geodesic, _directions, _renormalised, 1e-12),
     "wasserstein1": (lambda: geometries.wasserstein1(8), _histograms,
                      lambda M, E: M * np.exp(E) / (M * np.exp(E)).sum(), 1e-12),
 }

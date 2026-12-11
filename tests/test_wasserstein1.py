@@ -13,7 +13,7 @@ from sklearn.metrics import adjusted_rand_score
 from geolloyd import GeoLloyd, geometries
 from geolloyd.geometries.cost import grid_cost_matrix
 
-FIXTURE = Path(__file__).parent / "fixtures" / "paper1_sinkhorn.npz"
+FIXTURE = Path(__file__).parent / "fixtures" / "sinkhorn_reference.npz"
 IRREGULAR = np.array([0.0, 0.3, 1.1, 1.2, 2.0, 3.7, 4.0, 6.5])
 
 
@@ -49,7 +49,7 @@ def test_distance_is_exact_ot(spacing, normalize):
     np.testing.assert_allclose(geo["distance"](X, Y), ref, rtol=1e-12, atol=1e-14)
 
 
-def test_distance_is_exact_ot_under_the_research_cost():
+def test_distance_is_exact_ot_under_the_reference_cost():
     ot = pytest.importorskip("ot")
     with np.load(FIXTURE) as f:
         X, C = f["X"], f["C"]
