@@ -3,6 +3,12 @@
 Bug reports, questions and new geometries are all welcome. Open an issue first for
 anything larger than a small fix, so we can agree on the approach before you write it.
 
+## Credit
+
+Contributors of substantive code, such as a new geometry or solver, are added to the
+authors in `CITATION.cff`, which is what GitHub's "Cite this repository" button uses.
+The maintainer decides what counts as substantive.
+
 ## Development setup
 
 ```bash
