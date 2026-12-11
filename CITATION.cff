@@ -6,6 +6,8 @@ authors:
   - family-names: Mankovich
     given-names: Nathan
     orcid: "https://orcid.org/0000-0002-5273-6349"
+  - family-names: Gominski
+    given-names: Dimitri
 version: 0.1.0
 # date-released: YYYY-MM-DD  (set on the day v0.1.0 is tagged)
 repository-code: "https://github.com/nmank/geolloyd"
