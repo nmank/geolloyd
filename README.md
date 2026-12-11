@@ -26,11 +26,8 @@ matrices, flag means of subspaces, or your own. To that end:
 
 Empty clusters are restarted (or retired), convergence is measured in the geometry's own
 terms, and every fit records diagnostics. Ready-made geometries cover Euclidean vectors,
-histograms under entropic optimal transport, 1-D histograms under exact 1-Wasserstein,
-histograms on a tree under exact tree-Wasserstein, nonnegative measures of any mass under
-unbalanced entropic optimal transport, point clouds (for example time series as `(t, value)`
-points) under entropic optimal transport, SPD matrices, linear subspaces and unit vectors on
-the sphere.
+histograms, measures and point clouds under optimal transport, SPD matrices, linear
+subspaces and unit vectors on the sphere (see [Built-in geometries](#built-in-geometries)).
 
 Two uses motivated it. In interpretability work, features and embeddings are directions
 compared by cosine similarity, and the sphere presets cluster them as such, chordally or
@@ -172,7 +169,7 @@ design.
 
 All presets live in `geolloyd.geometries` and return a dict to unpack into `GeoLloyd`.
 Each includes a `validate` callable that rejects inputs the geometry cannot handle. They
-use numpy and scipy only, except `sinkhorn`, which needs POT.
+use numpy and scipy only, except `sinkhorn` (POT) and the presets marked as needing PyTorch.
 
 ### Euclidean: `euclidean()`
 The squared Euclidean distance on the flattened points, with the arithmetic mean. From
@@ -285,9 +282,7 @@ halves of the pair, so this geometry needs no solver and no POT:
 - **1-D only.** On a 2-D grid, L1 between CDFs is not W1, and pointwise medians of 2-D
   CDFs need not be CDFs. Use `sinkhorn` for 2-D histograms.
 
-This is the research code's 1-D cost, `grid_cost_matrix((20,), metric="euclidean")`,
-without the entropic regularisation. `sqrt(W1)` is a metric, so `bounds="sqrt-metric"` is
-valid, but an evaluation costs about as much as a Euclidean one, so the bounds rarely pay
+`sqrt(W1)` is a metric, so `bounds="sqrt-metric"` is valid, but an evaluation costs about as much as a Euclidean one, so the bounds rarely pay
 off.
 
 ```python
@@ -360,8 +355,7 @@ columns, shape `(n, d, p)`, with the same p for all points.
 
 ### Spheres: `sphere_geodesic()`, `sphere_chordal()`
 Points are unit vectors in Rᵈ, shape `(n, d)` with d ≥ 2: normalised embeddings, text
-vectors, directions, interpretability features compared by cosine similarity. The
-validator asks for unit-norm rows; normalise with
+vectors, directions. The validator asks for unit-norm rows; normalise with
 `X = X / np.linalg.norm(X, axis=1, keepdims=True)`.
 - **`sphere_chordal()`** is spherical k-means (Dhillon & Modha 2001). The loss is the
   squared chordal distance `2(1 − ⟨x, c⟩) = ‖x − c‖²`, one matrix product per batch, and
@@ -371,9 +365,7 @@ validator asks for unit-norm rows; normalise with
   The loss is the squared great-circle distance, and the mean is the Karcher mean,
   computed by a fixed-point iteration warm-started from the previous center. It is unique
   when a cluster lies in an open hemisphere (Karcher 1977; Afsari 2011).
-- Chordal is closed form and fast. Geodesic measures along the sphere and needs an
-  iterative mean. The two agree when clusters are tight, since `2(1 − cos θ) ≈ θ²` for
-  small angles θ.
+- The two agree when clusters are tight, since `2(1 − cos θ) ≈ θ²` for small angles θ.
 - Both presets set `bounds="sqrt-metric"`: chordal distance and arc length are metrics.
 
 ```python
@@ -563,8 +555,7 @@ float64 numpy arrays, and the results do not depend on the path:
 
 The gain comes from PyTorch's intra-op threads; on one thread its kernels are slower than
 scipy's. In `bench/new_geometries.py` (100,000 points, 8 × 39 coordinates, k = 16), fits were 1.4 to 2.9 times
-faster, with the same labels. PyTorch is imported on first use, so `import geolloyd` still
-does not import it. Set `GEOLLOYD_DISABLE_TORCH=1` to use scipy/numpy anyway. The weighted
+faster, with the same labels. Set `GEOLLOYD_DISABLE_TORCH=1` to use scipy/numpy anyway. The weighted
 median (used when `mean` gets `weights`) stays in numpy.
 
 ## Parameters and diagnostics
@@ -593,8 +584,6 @@ A fitted model carries:
 - `fit_time_seconds_` and `init_time_seconds_`.
 
 `predict` returns nearest-center labels, and `transform` returns the full loss matrix.
-
-The example notebook has a sweep plot for each parameter group above.
 
 ## Benchmarks
 
@@ -643,8 +632,6 @@ python bench/plot_bench.py          # figures from the CSVs
 python bench/speedups.py --smoke    # reuse/bounds at toy sizes; drop --smoke for the full matrix
 ```
 
-Results and figures will be added here once the full runs are done.
-
 ## Related software
 
 The idea of k-means with a pluggable distance and centroid is not new.
@@ -687,11 +674,8 @@ exact 1-D and tree Wasserstein, point clouds) and runs them on GPUs through PyTo
 - **Process start-up.** `backend="processes"` spawns its workers at the start of each
   `fit`, `predict` and `transform`. For small problems this costs more than it saves, so
   serial or threads may be the better choice.
-- **GPU support covers the PyTorch geometries only.** `sinkhorn_torch`,
-  `unbalanced_sinkhorn`, `point_cloud_sinkhorn` and `torch_geometry` wrappers run on a
-  GPU. The other presets are numpy and run on the CPU.
-- **Entropic blur.** Large `reg` blurs Sinkhorn barycenters and makes the distance
-  positive between identical histograms.
+- **GPU support covers the [PyTorch geometries](#pytorch-gpus-and-gradients) only.** The
+  other presets run on the CPU.
 - **Convergence is measured on center movement,** not on the objective.
 - **Barycenter-based Wasserstein k-means can fail** on some distributions. Zhuang, Chen &
   Yang (NeurIPS 2022) analyse this and propose distance-based alternatives.
@@ -738,7 +722,6 @@ this repository" button).
 
 ## Status
 
-Version 0.x, under active development: the API may change between minor versions. The
-package supports work in progress on clustering cloud regimes.
+Version 0.x, under active development: the API may change between minor versions.
 
 MIT licensed.
