@@ -1,12 +1,11 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme>=22.5"]
 build-backend = "hatchling.build"
 
 [project]
 name = "geolloyd"
-dynamic = ["version"]
+dynamic = ["version", "readme"]
 description = "A scikit-learn-compatible Lloyd (k-means) engine for expensive, user-supplied distances and means."
-readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Nathan Mankovich" }]
@@ -56,6 +55,22 @@ Changelog = "https://github.com/nmank/geolloyd/blob/main/CHANGELOG.md"
 
 [tool.hatch.version]
 path = "src/geolloyd/__init__.py"
+
+# PyPI shows the README without the repository around it, so relative links and images
+# are rewritten to absolute GitHub URLs for the package description only.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'src="(?!https?://)([^"]+)"'
+replacement = 'src="https://raw.githubusercontent.com/nmank/geolloyd/main/\1"'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)([^)]+)\)'
+replacement = '](https://github.com/nmank/geolloyd/blob/main/\1)'
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/geolloyd"]

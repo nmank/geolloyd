@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/nmank/geolloyd/main/docs/figures/logo.svg" alt="geolloyd" height="90">
+  <img src="docs/figures/logo.svg" alt="geolloyd" height="90">
 </h1>
 
 <p align="center"><b>k-means for any geometry that has a distance and a mean.</b></p>
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/nmank/geolloyd/main/docs/figures/hero.svg" alt="One Lloyd loop over four geometries: vectors, histograms under optimal transport, covariance matrices and subspaces, plus spherical k-means converging on the sphere" width="100%">
+  <img src="docs/figures/hero.svg" alt="One Lloyd loop over four geometries: vectors, histograms under optimal transport, covariance matrices and subspaces, plus spherical k-means converging on the sphere" width="100%">
 </p>
 
 `geolloyd` provides `GeoLloyd`, a scikit-learn-compatible implementation of Lloyd's
