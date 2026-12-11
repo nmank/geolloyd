@@ -5,6 +5,26 @@ type: software
 authors:
   - family-names: Mankovich
     given-names: Nathan
-    orcid: "https://orcid.org/0000-0002-5273-6349" 
+    orcid: "https://orcid.org/0000-0002-5273-6349"
+version: 0.1.0
+# date-released: YYYY-MM-DD  (set on the day v0.1.0 is tagged)
 repository-code: "https://github.com/nmank/geolloyd"
 license: MIT
+keywords:
+  - k-means
+  - clustering
+  - optimal transport
+  - Wasserstein
+  - Riemannian
+  - SPD
+  - Grassmann
+  - sphere
+abstract: >-
+  geolloyd is a scikit-learn-compatible Lloyd (k-means) engine for expensive,
+  user-supplied distances and means. Any consistent pair of a per-point loss and its
+  minimising mean defines a geometry; the engine adds batched and parallel assignment,
+  warm-started and skipped updates, triangle-inequality pruning, empty-cluster reseeding
+  and convergence diagnostics. Built-in geometries cover Euclidean data, histograms under
+  entropic, exact 1-D, tree and unbalanced optimal transport, point clouds, SPD matrices,
+  subspaces and the unit sphere, with PyTorch versions of the optimal-transport geometries
+  for GPUs.

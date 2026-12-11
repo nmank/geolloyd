@@ -4,13 +4,23 @@ build-backend = "hatchling.build"
 
 [project]
 name = "geolloyd"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "A scikit-learn-compatible Lloyd (k-means) engine for expensive, user-supplied distances and means."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Nathan Mankovich" }]
 requires-python = ">=3.11"
+keywords = [
+    "k-means",
+    "clustering",
+    "optimal transport",
+    "Wasserstein",
+    "Riemannian",
+    "SPD",
+    "Grassmann",
+    "sphere",
+]
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
@@ -21,6 +31,10 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
 
@@ -30,9 +44,17 @@ torch = ["torch>=2.1", "POT>=0.9.4"]
 test = ["pytest"]
 bench = ["matplotlib", "pandas", "pyriemann", "jax[cpu]", "ott-jax"]
 examples = ["matplotlib", "pandas", "nbconvert", "ipykernel"]
+# Regenerating docs/figures (see docs/figures/src/README.md); PNGs also need rsvg-convert.
+figures = ["shapely", "fonttools", "pillow", "scipy>=1.11", "POT>=0.9.4"]
 
 [project.urls]
 Repository = "https://github.com/nmank/geolloyd"
+Issues = "https://github.com/nmank/geolloyd/issues"
+Documentation = "https://github.com/nmank/geolloyd#readme"
+Changelog = "https://github.com/nmank/geolloyd/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/geolloyd/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/geolloyd"]

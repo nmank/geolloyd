@@ -6,7 +6,7 @@ from ._estimator import GeoLloyd
 from ._torch import torch_geometry
 from ._warnings import ConvergenceWarning
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 
 class _Pairwise:
