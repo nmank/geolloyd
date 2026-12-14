@@ -56,9 +56,16 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
     reseed_max_attempts : int
         Restarts allowed per cluster. A cluster that empties again after spending its
         budget is retired: the data does not support ``n_clusters`` there.
-    reseed_min_separation : float
+    reseed_min_separation : float or "auto"
         A restart row is rejected if it lies within this half-L1 distance (total
-        variation, for histograms) of a row already chosen in the same pass.
+        variation, for histograms) of a row already chosen in the same pass. A float is
+        in the units of ``X``: the default 1e-3 suits unit-mass histograms, but on data
+        whose rows differ by less than that, only one empty cluster per pass can be
+        restarted and the rest are retired at once. ``"auto"`` scales the threshold
+        with the data, to 1e-3 times the mean half-L1 distance of the rows from their
+        coordinate-wise mean, so rescaling ``X`` leaves the fit unchanged; and an empty
+        cluster that finds no restart row then spends one attempt and waits for the next
+        pass, rather than being retired at once.
     mean_subsample : int or None
         If set, each cluster's update uses at most this many members, sampled without
         replacement by a generator seeded with ``seed + iteration * 1000 + cluster``.
@@ -191,6 +198,12 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         for name in ("center_tol", "reseed_min_separation", "inertia_rtol"):
             value = getattr(self, name)
             if name == "inertia_rtol" and value is None:
+                continue
+            if name == "reseed_min_separation" and isinstance(value, str):
+                if value != "auto":
+                    raise ValueError(
+                        f"reseed_min_separation must be a float >= 0 or 'auto', got {value!r}"
+                    )
                 continue
             if not isinstance(value, numbers.Real) or value < 0:
                 raise ValueError(f"{name} must be a float >= 0, got {value!r}")
@@ -342,6 +355,12 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
         fitted = None
         from_mean = np.zeros(k, dtype=bool)
         it = 0
+        auto_separation = isinstance(self.reseed_min_separation, str)
+        if auto_separation:
+            spread = np.abs(X - X.mean(axis=0)).reshape(n_samples, -1).sum(axis=1)
+            min_separation = 1e-3 * 0.5 * float(spread.mean())
+        else:
+            min_separation = self.reseed_min_separation
 
         while streak < self.center_patience and it < self.max_iter:
             labels, costs = assign(centers)
@@ -391,7 +410,7 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
                 candidates = np.argsort(costs)[::-1][:shortlist]
                 _, fresh_costs = assign.score(centers, rows=candidates)
                 picks = _pick_reseed_rows(fresh_costs, candidates, seeded_rows,
-                                          len(to_reseed), self.reseed_min_separation, X)
+                                          len(to_reseed), min_separation, X)
                 # it + max_iter keeps the task's generator seed distinct from the update
                 # task this iteration already ran for the same cluster.
                 seed_tasks = [
@@ -410,8 +429,13 @@ class GeoLloyd(ClusterMixin, TransformerMixin, BaseEstimator):
                 n_reseeds += len(picks)
                 reseeded = bool(picks)
                 # The shortlist can run out of distinct unused rows before every empty
-                # cluster is filled. Retire the rest rather than seed duplicates.
-                retired.update(to_reseed[len(picks):])
+                # cluster is filled. Retire the rest rather than seed duplicates; under
+                # "auto", count it as a spent attempt and let them retry next pass.
+                if auto_separation:
+                    for j in to_reseed[len(picks):]:
+                        attempts[j] += 1
+                else:
+                    retired.update(to_reseed[len(picks):])
             reseeded_passes.append(reseeded)
 
             if it > 0:

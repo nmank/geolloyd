@@ -181,3 +181,8 @@ def test_fit_recovers_bumps_and_inertia_never_rises():
     assert (rises <= 1e-12 * model.inertia_history_[0]).all(), model.inertia_history_
     np.testing.assert_array_equal(elkan.labels_, model.labels_)
     np.testing.assert_allclose(elkan.cluster_centers_, model.cluster_centers_, atol=1e-15)
+
+
+def test_validate_still_takes_unnormalised_rows():
+    # wasserstein1 divides each row by its mass itself.
+    geometries.wasserstein1(4)["validate"](np.array([[0.0, 2.0, 3.0, 0.0]]))

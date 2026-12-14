@@ -236,3 +236,25 @@ def test_sinkhorn_without_pot_raises_a_clear_import_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "ot", None)  # makes `import ot` fail
     with pytest.raises(ImportError, match=r"geolloyd\[ot\]"):
         geometries.sinkhorn(cost=np.eye(3))
+
+
+def test_spd_validator_rejects_ill_conditioned_input():
+    validate = geometries.spd_affine_invariant()["validate"]
+    rng = np.random.default_rng(0)
+    R, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    ok = R @ np.diag([1.0, 1.0, 1e-10]) @ R.T
+    validate(ok[None])
+    bad = R @ np.diag([1.0, 1.0, 1e-15]) @ R.T
+    with pytest.raises(ValueError, match="condition number"):
+        validate(np.stack([ok, bad]))
+
+
+def test_subspace_bases_within_tolerance_are_reorthonormalised():
+    rng = np.random.default_rng(0)
+    Q = _subspaces(rng, 40) * (1 - 2e-9)  # accepted by validate, not exactly orthonormal
+    g = geometries.subspace_chordal()
+    g["validate"](Q)
+    assert np.abs(np.diag(g["distance"](Q[:10], Q[:10]))).max() < 1e-12
+    model = GeoLloyd(3, **g, random_state=0).fit(Q)  # bounds="sqrt-metric" check passes
+    exact = GeoLloyd(3, **g, random_state=0).fit(np.linalg.qr(Q)[0])
+    np.testing.assert_array_equal(model.labels_, exact.labels_)

@@ -106,3 +106,14 @@ def test_eps_scaling_keeps_the_fixed_point():
     a = point_cloud_sinkhorn(eps_scaling=None, **kw)["distance"](X, Y)
     b = point_cloud_sinkhorn(**kw)["distance"](X, Y)
     np.testing.assert_allclose(a, b, rtol=1e-8)
+
+
+def test_barycenter_follows_a_translation():
+    # The plans meet the row marginal only to stop_thr; the projection must divide by
+    # each row's mass, or support points are scaled about the origin.
+    rng = np.random.default_rng(1)
+    clouds = rng.normal(size=(4, 50, 2))
+    shift = np.array([1000.0, 0.0])
+    mean = point_cloud_sinkhorn(**F64)["mean"]
+    moved = mean(clouds + shift) - shift
+    np.testing.assert_allclose(moved, mean(clouds), atol=1e-6)

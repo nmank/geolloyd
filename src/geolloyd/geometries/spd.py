@@ -117,8 +117,19 @@ class LogEuclideanMean:
         return "LogEuclideanMean()"
 
 
+# Largest accepted condition number. Past about 1e14 the AIRM distance's eigensolve of
+# C^{-1/2} X C^{-1/2} loses all accuracy: it returns NaN, fails to converge, or gives
+# d(X, X) > 0. 1e12 leaves room for the centers, which can be worse conditioned.
+MAX_CONDITION = 1e12
+
+
 class ValidateSPD:
-    """Shape (n, d, d), symmetric to ``1e-10 · ‖X‖``, smallest eigenvalue > 0."""
+    """Shape (n, d, d), symmetric to ``1e-10 · ‖X‖``, positive definite, and condition
+    number at most ``MAX_CONDITION`` (1e12).
+
+    Ill-conditioned matrices are refused, not repaired: how to regularise them (shrinkage,
+    a ridge, dropping a near-null direction) is a modelling choice.
+    """
 
     def __call__(self, X):
         X = np.asarray(X)
@@ -129,8 +140,20 @@ class ValidateSPD:
         asym = np.linalg.norm(X - np.swapaxes(X, 1, 2), axis=(1, 2))
         if (asym > 1e-10 * np.linalg.norm(X, axis=(1, 2))).any():
             raise ValueError("SPD input must be symmetric")
-        if (np.linalg.eigvalsh(X)[:, 0] <= 0).any():
+        ev = np.linalg.eigvalsh(X)
+        if (ev[:, 0] <= 0).any():
             raise ValueError("SPD input must be positive definite")
+        cond = ev[:, -1] / ev[:, 0]
+        bad = np.flatnonzero(cond > MAX_CONDITION)
+        if len(bad):
+            raise ValueError(
+                f"{len(bad)} of {len(X)} SPD matrices have condition number above "
+                f"{MAX_CONDITION:.0e} (matrix {bad[0]}: {cond[bad[0]]:.3g}), where the "
+                "affine-invariant and log-Euclidean geometries lose their accuracy. "
+                "Regularise them first, e.g. a ridge "
+                "X + eps * np.trace(X, axis1=1, axis2=2)[:, None, None] / d * np.eye(d), "
+                "or shrinkage."
+            )
 
     def __repr__(self):
         return "ValidateSPD()"

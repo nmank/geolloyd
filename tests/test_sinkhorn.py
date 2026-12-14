@@ -219,7 +219,7 @@ def test_rejects_nonfinite_input():
 
 def test_rejects_zero_mass_rows():
     x, _ = _toy_histograms(n_per=10)
-    zero = np.vstack([x * 50.0, np.zeros((2, 42))])
+    zero = np.vstack([x, np.zeros((2, 42))])
     with pytest.raises(ValueError, match="non-positive total mass"):
         _model(max_iter=2).fit(zero)
     _model(max_iter=2).fit(zero[:-2])
@@ -342,7 +342,7 @@ def test_rejects_zero_bins_unless_batched():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ConvergenceWarning)
         _model(max_iter=2, batched=True).fit(x).predict(x)
-    floored = _model(max_iter=2).fit(x + 1e-6)
+    floored = _model(max_iter=2).fit((x + 1e-6) / (x + 1e-6).sum(axis=1, keepdims=True))
     with pytest.raises(ValueError, match="zero bin"):
         floored.predict(x)  # predict validates too
 
@@ -520,3 +520,19 @@ def test_vectorised_barycenter_pickles_and_runs_in_threads():
     assert np.array_equal(threads.labels_, serial.labels_)
     assert (threads.n_iter_, threads.n_mean_solves_) == (serial.n_iter_, serial.n_mean_solves_)
     np.testing.assert_allclose(threads.cluster_centers_, serial.cluster_centers_, rtol=1e-12)
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_validate_rejects_rows_that_do_not_sum_to_one(batched):
+    validate = geometries.sinkhorn(TOY_COST, batched=batched)["validate"]
+    H = np.random.default_rng(0).random((5, 42)) + 0.05
+    H /= H.sum(axis=1, keepdims=True)
+    validate(H)
+    validate(H.astype(np.float32).astype(np.float64))  # float32 round-off is fine
+    with pytest.raises(ValueError, match="do not sum to 1"):
+        validate(np.vstack([H, 3 * H[:1]]))
+
+
+def test_num_iter_must_be_positive():
+    with pytest.raises(ValueError, match="num_iter"):
+        geometries.sinkhorn(TOY_COST, num_iter=0)

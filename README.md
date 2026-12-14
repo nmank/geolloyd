@@ -359,8 +359,9 @@ vectors, directions. The validator asks for unit-norm rows; normalise with
 `X = X / np.linalg.norm(X, axis=1, keepdims=True)`.
 - **`sphere_chordal()`** is spherical k-means (Dhillon & Modha 2001). The loss is the
   squared chordal distance `2(1 − ⟨x, c⟩) = ‖x − c‖²`, one matrix product per batch, and
-  the mean is the members' mean rescaled to unit length, in closed form. It raises an
-  error if the members cancel out (antipodal points), where no direction is defined.
+  the mean is the members' mean rescaled to unit length, in closed form. If the members
+  cancel out (antipodal points), where no direction is defined, the cluster keeps its
+  previous center and a warning is emitted.
 - **`sphere_geodesic(max_iter=50, tol=1e-8)`** is the intrinsic, Riemannian version.
   The loss is the squared great-circle distance, and the mean is the Karcher mean,
   computed by a fixed-point iteration warm-started from the previous center. It is unique

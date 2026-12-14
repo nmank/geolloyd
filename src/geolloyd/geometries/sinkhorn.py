@@ -44,6 +44,10 @@ CENTER_TOL = 9e-5
 # own loop is used.
 BATCHED_MAX_RATIO = 500.0
 
+# Balanced OT compares probability distributions: rows of X must sum to 1 to within
+# this (absolute). Loose enough for float32-normalised histograms with many bins.
+MASS_TOL = 1e-5
+
 
 def _require_ot():
     try:
@@ -339,11 +343,18 @@ class ValidateHistograms:
     Unless ``allow_zero_bins``, every bin must also be positive: the per-row distance
     takes the log (or, with ``method="sinkhorn"``, the reciprocal) of every bin, so a
     zero bin fails mid-fit. The batched distance and the barycenters handle zeros.
+
+    With ``unit_mass``, every row must also sum to 1 to within ``MASS_TOL``. Balanced
+    Sinkhorn between rows of unequal mass never converges, its cost grows with the mass,
+    and the barycenter keeps the members' mass, so clusters would follow total mass
+    rather than shape. The rows are checked, not rescaled: data that passes is used
+    exactly as given.
     """
 
-    def __init__(self, n_bins, allow_zero_bins=False):
+    def __init__(self, n_bins, allow_zero_bins=False, unit_mass=False):
         self.n_bins = n_bins
         self.allow_zero_bins = allow_zero_bins
+        self.unit_mass = unit_mass
 
     def __call__(self, X):
         X = np.asarray(X)
@@ -369,6 +380,14 @@ class ValidateHistograms:
                 f"{int((mass <= 0).sum())} of {X.shape[0]} rows have non-positive total mass; "
                 "balanced OT needs a positive marginal. Drop those rows first."
             )
+        if self.unit_mass:
+            off = np.flatnonzero(np.abs(mass - 1.0) > MASS_TOL)
+            if len(off):
+                raise ValueError(
+                    f"{len(off)} of {X.shape[0]} rows do not sum to 1 (row {off[0]} sums to "
+                    f"{mass[off[0]]:.6g}); balanced OT compares probability distributions. "
+                    "Normalise first: X = X / X.sum(axis=1, keepdims=True)"
+                )
         if not self.allow_zero_bins:
             zero = (X == 0).any(axis=1)
             if zero.any():
@@ -382,7 +401,7 @@ class ValidateHistograms:
 
     def __repr__(self):
         return (f"ValidateHistograms(n_bins={self.n_bins}, "
-                f"allow_zero_bins={self.allow_zero_bins})")
+                f"allow_zero_bins={self.allow_zero_bins}, unit_mass={self.unit_mass})")
 
 
 def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
@@ -401,7 +420,8 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         Passed to POT as ``method``, ``numItermax`` and ``stopThr``. With
         ``method="sinkhorn_log"`` and ``cost.max() / reg <= BATCHED_MAX_RATIO`` the
         barycenter runs POT's iteration vectorised instead (same stopping rule, same
-        result to round-off); see :class:`SinkhornBarycenter`.
+        result to round-off); see :class:`SinkhornBarycenter`. ``num_iter`` must be at
+        least 1.
     batched : bool
         Use :class:`BatchedSinkhornDistance`: every (row, center) pair of a batch is
         solved together with matrix products, which is orders of magnitude faster and
@@ -418,7 +438,8 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         stays finite up to the same ratio limit, but from a ratio of about 100 it can
         need more than ``num_iter``.
 
-    Rows of ``X`` must be nonnegative with positive mass. With ``batched=False`` every
+    Rows of ``X`` must be nonnegative and sum to 1 (to within ``MASS_TOL``; ``validate``
+    checks this and does not rescale). With ``batched=False`` every
     bin must also be positive, because the per-row distance takes the log of every bin;
     ``validate`` rejects zero bins up front instead of failing mid-fit. Add a small
     floor and renormalise, or use ``batched=True``.
@@ -436,6 +457,8 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
         raise ValueError(f"cost must be a square matrix, got shape {cost.shape}")
     if (cost < 0).any() or not np.isfinite(cost).all():
         raise ValueError("cost must be finite and nonnegative")
+    if int(num_iter) < 1:
+        raise ValueError(f"num_iter must be at least 1, got {num_iter}")
     args = (cost, float(reg), str(method), int(num_iter), float(stop_thr))
     if batched:
         ratio = float(cost.max()) / float(reg)
@@ -449,7 +472,8 @@ def sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7,
     return {
         "distance": (BatchedSinkhornDistance if batched else SinkhornDistance)(*args),
         "mean": SinkhornBarycenter(*args),
-        "validate": ValidateHistograms(cost.shape[0], allow_zero_bins=bool(batched)),
+        "validate": ValidateHistograms(cost.shape[0], allow_zero_bins=bool(batched),
+                                       unit_mass=True),
         "center_shift": EMDShift(cost),
         "center_tol": CENTER_TOL,
         "inertia_rtol": None,

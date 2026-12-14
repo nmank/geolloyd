@@ -33,6 +33,18 @@ def _rows(X):
     return X.reshape(len(X), -1)
 
 
+def _unit(X):
+    """Rows of X divided by their norms.
+
+    ``ValidateSphere`` accepts rows within ``NORM_TOL`` of unit norm (float32-normalised
+    embeddings land around 1e-7 off). The chordal loss ``2 − 2⟨x, c⟩`` equals
+    ``‖x − c‖²`` only for exactly unit rows, so every distance and mean renormalises first;
+    otherwise ``d(x, x) > 0`` and ``sqrt(distance)`` stops being a metric.
+    """
+    X = _rows(X)
+    return X / np.linalg.norm(X, axis=1, keepdims=True)
+
+
 def _angles(X, C):
     """Great-circle angles between the rows of X and C, shape (len(X), len(C)).
 
@@ -46,7 +58,7 @@ class ChordalSphereDistance:
     """Squared chordal distance ``2 − 2⟨x, c⟩ = ‖x − c‖²`` for unit vectors, clipped at 0."""
 
     def __call__(self, X, centers):
-        return np.maximum(2.0 - 2.0 * (_rows(X) @ _rows(centers).T), 0.0)
+        return np.maximum(2.0 - 2.0 * (_unit(X) @ _unit(centers).T), 0.0)
 
     def __repr__(self):
         return "ChordalSphereDistance()"
@@ -55,19 +67,29 @@ class ChordalSphereDistance:
 class NormalizedMean:
     """``Σ wᵢ xᵢ / ‖Σ wᵢ xᵢ‖``: the exact minimiser of ``Σ wᵢ ‖xᵢ − c‖²`` over the sphere.
 
-    Raises ``ValueError`` when the members cancel (the weighted sum has norm below
-    1e-12, e.g. an antipodal pair): every point of the sphere is then a minimiser.
+    When the members cancel (the weighted sum has norm below 1e-12, e.g. an antipodal
+    pair), every point of the sphere is a minimiser. It then returns ``init`` (the
+    cluster's previous center, which ``GeoLloyd`` always passes), or without one the
+    heaviest member, and emits a UserWarning, rather than abort the fit.
     """
 
     def __call__(self, X, weights=None, init=None):
-        m = np.average(_rows(X), axis=0, weights=weights)
+        X = _unit(X)
+        m = np.average(X, axis=0, weights=weights)
         norm = np.linalg.norm(m)
-        if not norm >= _MIN_MEAN_NORM:
-            raise ValueError(
-                f"the members' mean has norm {norm:.3g}: they cancel out (e.g. antipodal "
-                "points), so the chordal mean on the sphere is not defined for this cluster"
-            )
-        return m / norm
+        if norm >= _MIN_MEAN_NORM:
+            return m / norm
+        warnings.warn(
+            f"the members' mean has norm {norm:.3g}: they cancel out (e.g. antipodal "
+            "points), so the chordal mean is not defined for this cluster; keeping "
+            + ("its previous center" if init is not None else "its heaviest member"),
+            UserWarning, stacklevel=2,
+        )
+        if init is not None:
+            c = np.asarray(init, dtype=float).ravel()
+            return c / np.linalg.norm(c)
+        w = np.ones(len(X)) if weights is None else np.asarray(weights, dtype=float)
+        return X[np.argmax(w)].copy()
 
     def __repr__(self):
         return "NormalizedMean()"
@@ -77,7 +99,7 @@ class GeodesicSphereDistance:
     """Squared great-circle distance ``arccos(⟨x, c⟩)²``."""
 
     def __call__(self, X, centers):
-        return _angles(_rows(X), _rows(centers)) ** 2
+        return _angles(_unit(X), _unit(centers)) ** 2
 
     def __repr__(self):
         return "GeodesicSphereDistance()"
@@ -120,7 +142,7 @@ class SphereKarcherMean:
         self.tol = tol
 
     def __call__(self, X, weights=None, init=None):
-        X = _rows(X)
+        X = _unit(X)
         w = _weights(len(X), weights)
         c = self._start(X, w) if init is None else np.asarray(init, dtype=float).ravel()
         c = c / np.linalg.norm(c)
@@ -146,7 +168,12 @@ class SphereKarcherMean:
 
 
 class ValidateSphere:
-    """Shape (n, d) with d >= 2, finite, and every row of norm 1 to within 1e-6."""
+    """Shape (n, d) with d >= 2, finite, and every row of norm 1 to within 1e-6.
+
+    Rows inside that tolerance are accepted and renormalised by the distances and means;
+    rows outside it raise, since they are more likely a missing normalisation than
+    round-off.
+    """
 
     def __call__(self, X):
         X = np.asarray(X)

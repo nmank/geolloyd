@@ -310,3 +310,37 @@ def test_sklearn_compatible(estimator, check):
 
 def test_public_api():
     assert set(geolloyd.__all__) >= {"GeoLloyd", "ConvergenceWarning", "geometries", "pairwise"}
+
+
+def _duplicate_start(scale):
+    """Six centers at one point: five clusters are empty after the first pass."""
+    X = np.random.default_rng(0).normal(size=(200, 2)) * scale
+    return X, np.repeat(X[:1], 6, axis=0)
+
+
+def test_auto_reseed_separation_is_scale_free():
+    fits = []
+    for scale in (1.0, 2.0**-14):  # a power of two: rescaling is exact
+        X, init = _duplicate_start(scale)
+        # center_tol is in loss units (squared distance), so it scales too.
+        fits.append(GeoLloyd(6, **geometries.euclidean(), init=init,
+                             center_tol=1e-3 * scale**2, reseed_min_separation="auto",
+                             random_state=0).fit(X))
+    np.testing.assert_array_equal(fits[0].labels_, fits[1].labels_)
+    assert fits[0].n_reseeds_ == fits[1].n_reseeds_ == 5
+    assert fits[1].n_retired_clusters_ == 0
+
+
+def test_default_reseed_separation_is_unchanged():
+    # The absolute 1e-3 default stays (491a085 compatibility): on small-scale data it
+    # restarts one empty cluster per pass and retires the rest.
+    X, init = _duplicate_start(2.0**-14)
+    model = GeoLloyd(6, **geometries.euclidean(), init=init, random_state=0).fit(X)
+    assert model.n_reseeds_ == 1 and model.n_retired_clusters_ == 4
+
+
+@pytest.mark.parametrize("bad", ["Auto", "none", -1.0])
+def test_reseed_min_separation_is_validated(bad):
+    X, _ = _duplicate_start(1.0)
+    with pytest.raises(ValueError, match="reseed_min_separation"):
+        GeoLloyd(2, **geometries.euclidean(), reseed_min_separation=bad).fit(X)
