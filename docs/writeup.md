@@ -141,7 +141,13 @@ iterations in which the largest movement is below `center_tol`, or at `max_iter`
 
 **Empty clusters.** A cluster that wins no points restarts at a badly fitted point that is
 distinct from the other restarts. After `reseed_max_attempts` restarts, a cluster that empties
-again is retired.
+again is retired. Two restarts count as distinct when their half-L1 distance exceeds
+`reseed_min_separation`. The default, `1e-3`, is in the units of `X` and suits unit-mass
+histograms. On data whose rows differ by less, only one empty cluster per pass can restart and the
+others are retired at once. `reseed_min_separation="auto"` sets the threshold to $10^{-3}$ times
+the mean half-L1 distance of the rows from their coordinate-wise mean, so a rescaled `X` gives the
+same fit, and an empty cluster that finds no restart point waits for the next pass instead of
+being retired.
 
 ### 2.4 Doing less work
 
@@ -195,7 +201,10 @@ suite checks.
 
 `sinkhorn(cost, reg=0.1, method="sinkhorn_log", num_iter=3000, stop_thr=1e-7, batched=False)`
 
-Points are histograms, i.e., nonnegative rows with positive total mass. Given a ground cost $C$
+Points are histograms, i.e., nonnegative rows that sum to 1. The validator checks the sum to
+within `1e-5` and does not rescale, so normalize first with `X = X / X.sum(axis=1, keepdims=True)`.
+Balanced OT between rows of unequal mass does not converge, and clusters would follow total mass
+rather than shape. `num_iter` must be at least 1. Given a ground cost $C$
 between bins, the entropic plan between histograms $a$ and $b$ is
 
 ```math
@@ -391,6 +400,11 @@ so the preset sets `bounds="sqrt-metric"`.
 **Log-Euclidean.** `spd_log_euclidean()` uses $\lVert \log X - \log C \rVert_F^2$ and the
 closed-form mean $\exp(\text{mean}(\log X))$ (Arsigny et al. 2007).
 
+**Conditioning.** Both presets reject matrices with a condition number above $10^{12}$
+(`geolloyd.geometries.spd.MAX_CONDITION`). Beyond about $10^{14}$ the eigensolve in the
+affine-invariant distance returns NaN, fails to converge, or gives $d(X, X) > 0$. The validator
+refuses such matrices instead of repairing them, since shrinkage or a ridge is a modeling choice.
+
 ### 3.6 Subspaces
 
 `subspace_chordal()`
@@ -402,12 +416,17 @@ example, $p = 1$ gives lines through the origin.
 The distance is the squared chordal distance $p - \lVert X^\top C \rVert_F^2$. The mean is the flag
 mean, i.e., the first $p$ left singular vectors of all member bases placed side by side (Draper et
 al. 2014). The root of the loss, $\lVert XX^\top - CC^\top \rVert_F / \sqrt{2}$, is a metric, so the
-preset sets `bounds="sqrt-metric"`.
+preset sets `bounds="sqrt-metric"`. The validator accepts bases with
+$\lVert X^\top X - I \rVert \leq 10^{-8}$, and the distance and mean re-orthonormalize them with a
+QR decomposition first. Without that step, $d(X, X) > 0$ and the root of the loss would not be a
+metric.
 
 ### 3.7 Unit vectors on the sphere
 
 Points are unit vectors in $\mathbb{R}^d$ of shape `(n, d)` with $d \geq 2$, such as normalized
-embeddings, text vectors, or directions. The validator asks for unit-norm rows.
+embeddings, text vectors, or directions. The validator asks for rows of norm 1 to within `1e-6`.
+The distances and means renormalize the rows first, so embeddings normalized in float32 (about
+1e-7 off) behave like exactly unit rows.
 
 ```python
 X = X / np.linalg.norm(X, axis=1, keepdims=True)
@@ -416,8 +435,9 @@ model = GeoLloyd(10, **geometries.sphere_chordal(), random_state=0).fit(X)
 
 **Chordal.** `sphere_chordal()` is spherical k-means (Dhillon & Modha 2001). The loss is the squared
 chordal distance $2(1 - \langle x, c \rangle) = \lVert x - c \rVert^2$, which is one matrix product
-per batch. The mean is the mean of the members rescaled to unit length, in closed form. It raises an
-error if the members cancel out (antipodal points), where no direction is defined.
+per batch. The mean is the mean of the members rescaled to unit length, in closed form. If the
+members cancel out (antipodal points), where no direction is defined, the cluster keeps its previous
+center and a warning is emitted.
 
 **Geodesic.** `sphere_geodesic(max_iter=50, tol=1e-8)` is the intrinsic, Riemannian version. The
 loss is the squared great-circle distance $\arccos(\langle x, c \rangle)^2$, and the mean is the
@@ -512,8 +532,10 @@ open at `num_iter` warns once and names how many. `n_unconverged_` counts those 
 solves.
 
 **Mean.** The mean is the free-support entropic barycenter with $m$ support points (Cuturi & Doucet
-2014, Algorithm 2). It repeats $Y \leftarrow \sum_i w_i m P_i X_i$, with $P_i$ the plan from $Y$ to
-member $i$. It starts from the previous center, so the `bary_iter=5` steps per call accumulate over
+2014, Algorithm 2). It repeats $Y \leftarrow \sum_i w_i \operatorname{diag}(P_i \mathbf{1})^{-1} P_i X_i$,
+with $P_i$ the plan from $Y$ to member $i$. Dividing by each row's mass, rather than multiplying by
+$m$, keeps the barycenter exact under translation, since Sinkhorn meets the row marginal $1/m$ only
+to `stop_thr`. It starts from the previous center, so the `bary_iter=5` steps per call accumulate over
 the fit. The pair is consistent only approximately, so the preset turns the inertia check off.
 
 **Stopping.** Center movement is the *exact* squared 2-Wasserstein distance. Between two uniform
@@ -731,7 +753,7 @@ These measurements run on the CPU in float64 with `reg=0.1`, on step-like measur
 | `init`, `n_init` | Starting centers, as `"k-means++"` ($D^2$ sampling with your `distance`), `"random"` rows, an array, or a callable `init(X, k, rng)`. `n_init` restarts keep the lowest inertia. |
 | `max_iter`, `center_tol`, `center_patience` | Stop after `center_patience` consecutive iterations whose largest center movement is below `center_tol`, or at `max_iter`. |
 | `center_shift` | How center movement is measured, as `center_shift(new, old) -> (k,)`. Defaults to `distance(new_j, old_j)` per cluster. |
-| `reseed_empty`, `reseed_max_attempts`, `reseed_min_separation` | Restart an empty cluster at a badly fitted, distinct point, at most `reseed_max_attempts` times. |
+| `reseed_empty`, `reseed_max_attempts`, `reseed_min_separation` | Restart an empty cluster at a badly fitted, distinct point, at most `reseed_max_attempts` times. `reseed_min_separation` is a half-L1 distance in the units of `X` (default `1e-3`), or `"auto"` to scale it with the data (§2.3). |
 | `mean_subsample` | Compute each update from at most this many randomly chosen members. |
 | `n_jobs`, `backend`, `batch_size` | Workers, then `"processes"`, `"threads"`, or `"serial"`, then points per assignment task. Labels and centers do not depend on these. |
 | `reuse` | Skip solves whose result is already known (§2.4). Default `True`. |

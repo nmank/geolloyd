@@ -2,12 +2,23 @@
 import numpy as np
 
 
+def _orthonormal(X):
+    """Re-orthonormalise each basis of X (shape (..., d, p)) with a reduced QR.
+
+    ``ValidateOrthonormal`` accepts ``‖XᵀX − I‖ ≤ 1e-8``. The loss ``p − ‖XᵀC‖²`` equals the
+    squared chordal distance only for exactly orthonormal bases; otherwise ``d(X, X) > 0``
+    and ``sqrt(distance)`` stops being a metric. QR keeps the span, which is all the
+    chordal distance and the flag mean depend on.
+    """
+    return np.linalg.qr(np.asarray(X, dtype=float))[0]
+
+
 class ChordalDistance:
     """Squared chordal distance ``p − ‖XᵀC‖²_F``, clipped at 0."""
 
     def __call__(self, X, centers):
-        X = np.asarray(X, dtype=float)
-        centers = np.asarray(centers, dtype=float)
+        X = _orthonormal(X)
+        centers = _orthonormal(centers)
         p = X.shape[-1]
         overlap = np.einsum("ndp,kdq->nkpq", X, centers)
         return np.maximum(p - (overlap**2).sum(axis=(2, 3)), 0.0)
@@ -23,7 +34,7 @@ class FlagMean:
     """
 
     def __call__(self, X, weights=None, init=None):
-        X = np.asarray(X, dtype=float)
+        X = _orthonormal(X)
         n, d, p = X.shape
         w = np.full(n, 1.0) if weights is None else np.asarray(weights, dtype=float)
         stacked = np.concatenate(np.sqrt(w)[:, None, None] * X, axis=1)  # (d, n*p)
@@ -35,7 +46,11 @@ class FlagMean:
 
 
 class ValidateOrthonormal:
-    """Shape (n, d, p) with ``‖XᵢᵀXᵢ − I‖ ≤ 1e-8`` for every i."""
+    """Shape (n, d, p) with ``‖XᵢᵀXᵢ − I‖ ≤ 1e-8`` for every i.
+
+    Bases inside that tolerance are accepted and re-orthonormalised by the distance and
+    the mean; bases outside it raise.
+    """
 
     def __call__(self, X):
         X = np.asarray(X)

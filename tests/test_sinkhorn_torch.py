@@ -283,3 +283,14 @@ def test_cuda_float32_refuses_tf32():
             dist(x, x[:2])
     finally:
         torch.set_float32_matmul_precision(before)
+
+
+def test_validate_rejects_rows_that_do_not_sum_to_one():
+    validate = geometries.sinkhorn_torch(grid_cost_matrix((6, 7), metric="euclidean"),
+                                         device="cpu")["validate"]
+    H = np.full((2, 42), 1 / 42)
+    validate(H)
+    with pytest.raises(ValueError, match="do not sum to 1"):
+        validate(2 * H)
+    with pytest.raises(ValueError, match="num_iter"):
+        geometries.sinkhorn_torch(grid_cost_matrix((6, 7), metric="euclidean"), num_iter=0)

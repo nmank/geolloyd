@@ -262,6 +262,8 @@ def sinkhorn_torch(cost, reg=0.1, num_iter=3000, stop_thr=None, device=None,
         raise ValueError(f"cost must be a square matrix, got shape {cost.shape}")
     if (cost < 0).any() or not np.isfinite(cost).all():
         raise ValueError("cost must be finite and nonnegative")
+    if int(num_iter) < 1:
+        raise ValueError(f"num_iter must be at least 1, got {num_iter}")
     if stop_thr is not None:
         stop_d = stop_b = float(stop_thr)
     elif dtype == "float32":
@@ -278,7 +280,7 @@ def sinkhorn_torch(cost, reg=0.1, num_iter=3000, stop_thr=None, device=None,
     return {
         "distance": distance,
         "mean": mean,
-        "validate": ValidateHistograms(cost.shape[0], allow_zero_bins=True),
+        "validate": ValidateHistograms(cost.shape[0], allow_zero_bins=True, unit_mass=True),
         "center_shift": EMDShift(cost),
         "center_tol": CENTER_TOL,
         "inertia_rtol": None,

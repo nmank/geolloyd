@@ -190,10 +190,16 @@ def test_warm_start_needs_fewer_iterations():
         short(X, init=far)
 
 
-def test_chordal_mean_of_cancelling_members_raises():
+def test_chordal_mean_of_cancelling_members_keeps_the_previous_center():
     X = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
-    with pytest.raises(ValueError, match="cancel"):
-        geometries.sphere_chordal()["mean"](X)
+    mean = geometries.sphere_chordal()["mean"]
+    prev = _unit([1.0, 1.0, 0.0])
+    with pytest.warns(UserWarning, match="cancel"):
+        np.testing.assert_allclose(mean(X, init=prev), prev, atol=1e-15)
+    # 2·e3 − e3 − e3 = 0: cancels with unequal weights; the heaviest member is row 0.
+    Y = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])
+    with pytest.warns(UserWarning, match="heaviest member"):
+        np.testing.assert_array_equal(mean(Y, weights=[2.0, 1.0, 1.0]), Y[0])
 
 
 def test_geodesic_mean_stays_finite_on_antipodal_members():
@@ -285,3 +291,18 @@ def test_fit_rejects_unnormalised_input(name):
     X = np.random.default_rng(14).normal(size=(20, 3))
     with pytest.raises(ValueError, match="unit-norm"):
         GeoLloyd(2, **getattr(geometries, name)()).fit(X)
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_float32_normalised_rows_fit_with_bounds(preset):
+    # Rows normalised in float32 are ~1e-7 off unit norm: inside ValidateSphere's
+    # tolerance, so they must be renormalised, not left with d(x, x) > 0.
+    rng = np.random.default_rng(0)
+    X = _unit(rng.normal(size=(300, 16))).astype(np.float32).astype(np.float64)
+    X *= 1 - 5e-7  # still accepted by validate
+    g = getattr(geometries, preset)()
+    g["validate"](X)
+    assert np.abs(np.diag(g["distance"](X[:20], X[:20]))).max() < 1e-12
+    model = GeoLloyd(4, **g, random_state=0).fit(X)
+    exact = GeoLloyd(4, **g, random_state=0).fit(_unit(X))
+    np.testing.assert_array_equal(model.labels_, exact.labels_)

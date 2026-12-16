@@ -151,7 +151,18 @@ class PointCloudSinkhornBarycenter(_PointCloudBase):
                 P, o = _plans(_sq_cost(Yb, Xi.reshape(-1, m, d)), self.reg, self.num_iter,
                               self.stop_thr, self.eps_scaling)
                 n_open += o
-                proj = m * (P @ Xi.reshape(-1, m, d))                            # (b*S, m, d)
+                # Barycentric projection. Divide by each row's own mass: Sinkhorn meets
+                # the row marginal (1/m) only to stop_thr, and scaling by m instead would
+                # scale every support point about the origin, so the barycenter would
+                # not follow a translation of the data.
+                rows = P.sum(-1, keepdim=True)                                   # (b*S, m, 1)
+                if not bool(((rows > 0) & torch.isfinite(rows)).all()):
+                    raise FloatingPointError(
+                        "a point-cloud barycenter transport plan has a row with zero or "
+                        "non-finite mass, so that support point has no projection. "
+                        "Increase reg, rescale the coordinates, or use dtype='float64'."
+                    )
+                proj = (P @ Xi.reshape(-1, m, d)) / rows                         # (b*S, m, d)
                 Y_new += (proj.reshape(b, S, m, d) * w[lo:lo + b, None, None, None]).sum(0)
             moved = float((Y_new - Y).abs().max())
             Y = Y_new

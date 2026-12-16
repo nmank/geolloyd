@@ -266,13 +266,34 @@ def test_private_unbalanced_helpers_match_491a085(reference):
         _compare(reference[key], value, key, exact=key.endswith(("n_open", "FLOOR")))
 
 
+# The only API differences from 491a085 that are allowed, each a stricter input check that
+# leaves the numerics of accepted input unchanged: (preset, key) -> how the 491a085
+# description must be transformed to give the current one.
+def _with_unit_mass(described):
+    """A 491a085 ``ValidateHistograms`` description, plus ``unit_mass=True`` (added after v0.1.0)."""
+    head, sep, attrs = described.partition(" {")
+    assert head.startswith("ValidateHistograms(") and head.endswith(")"), described
+    attrs = json.loads("{" + attrs)
+    attrs["unit_mass"] = repr(True)
+    return f"{head[:-1]}, unit_mass=True) {_json(attrs)}"
+
+
+ALLOWED_API_CHANGES = {
+    ("sinkhorn", "validate"): _with_unit_mass,
+    ("sinkhorn_batched", "validate"): _with_unit_mass,
+    ("sinkhorn_torch", "validate"): _with_unit_mass,
+}
+
+
 def test_defaults_and_signatures_match_491a085(reference):
     ref = json.loads(str(reference["api"]))
     new = json.loads(_json(_api()))
     assert new["geolloyd_defaults"] == ref["geolloyd_defaults"]
     assert new["signatures"] == ref["signatures"]
     for name, preset in new["presets"].items():
-        assert preset == ref["presets"][name], name
+        expected = {k: ALLOWED_API_CHANGES.get((name, k), lambda v: v)(v)
+                    for k, v in ref["presets"][name].items()}
+        assert preset == expected, name
 
 
 def test_public_names():
