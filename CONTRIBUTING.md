@@ -30,7 +30,7 @@ to copy. A new geometry needs five things.
 
 1. **A consistent pair.** `distance(X_batch, centers)` returns the per-point loss, shape
    `(len(X_batch), len(centers))`. `mean(X_members, weights=None, init=None)` returns the
-   minimiser of the summed loss. The README's "Consistent pairs" section explains why
+   minimiser of the summed loss. Section 2.2 of `docs/writeup.md` explains why
    this matters. Say in the docstring whether the pair is exact, exact up to an
    iteration's tolerance, or approximate.
 2. **A validator.** `validate(X)` raises `ValueError` for inputs the geometry can't handle,
@@ -48,8 +48,8 @@ to copy. A new geometry needs five things.
    `tests/test_sphere.py` is a compact example. If the geometry is cheap, also add it to
    `CASES` in `tests/test_geometries.py`.
 5. **Docs:**
-   - a row in the README's "Consistent pairs" table;
-   - a short section under "Built-in geometries";
+   - a row in the README's "Which geometry?" table;
+   - a subsection in section 3 of `docs/writeup.md`, and a row in its section 2.2 table;
    - a line in `CHANGELOG.md`.
 
 Set `bounds="sqrt-metric"` only if the square root of the loss is a metric. `fit`

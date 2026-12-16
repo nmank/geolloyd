@@ -1,4 +1,4 @@
-"""Measurements quoted in the README for tree_wasserstein, the PyTorch CPU kernels,
+"""Measurements quoted in docs/writeup.md for tree_wasserstein, the PyTorch CPU kernels,
 point_cloud_sinkhorn and unbalanced_sinkhorn, on synthetic data with fixed seeds.
 
     python bench/new_geometries.py            # all experiments (CPU, about 15 minutes)
