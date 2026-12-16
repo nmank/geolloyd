@@ -1,12 +1,14 @@
 # Figure sources
 
-The scripts here make the logo and the README's hero figure in `docs/figures/`. The
-figures come from real geolloyd fits, so they double as a small end-to-end example.
+The scripts here make the logo and the figures of the README and the writeup in
+`docs/figures/`. The logo and hero come from real geolloyd fits, so they double as a small
+end-to-end example.
 
 | Script | Writes | What it is |
 |---|---|---|
 | `make_logo.py OUT` | `logo.svg`, `logo_mark.svg` | The wordmark (the mark stands in for the "o") and the square mark. |
 | `make_hero.py OUT` | `hero.svg` | One Lloyd loop over four geometries, plus the logo's own run as a strip of frames. |
+| `make_readme_figures.py OUT` | `which_geometry.svg`, `speed.svg`, `cost_matrix.svg` | The data-to-preset chart, the Sinkhorn timings (read from `bench/results/`), and the 2-D against 1-D ground cost. |
 | `sphere.py` | (module) | The logo's spherical k-means run, and the orthographic projection of spherical Voronoi cells. |
 | `textpath.py` | (module) | Turns text into SVG outlines, so the SVGs need no fonts installed to display. |
 
@@ -19,6 +21,7 @@ pip install -e ".[figures]"          # shapely, fonttools, pillow, scipy>=1.11, 
 export GEOLLOYD_FIGURE_FONTS=/path/to/fonts
 python docs/figures/src/make_logo.py docs/figures
 python docs/figures/src/make_hero.py docs/figures
+python docs/figures/src/make_readme_figures.py docs/figures
 rsvg-convert -w 512  docs/figures/logo_mark.svg -o docs/figures/logo_mark.png
 rsvg-convert -w 2400 docs/figures/hero.svg      -o docs/figures/hero.png
 ```
